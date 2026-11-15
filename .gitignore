@@ -1,0 +1,14 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Keep large datasets local, but version dataset mappings.
+/DATA/*
+!/DATA/RAW/
+/DATA/RAW/*
+!/DATA/RAW/dataset_config*.json
+
+# Generated model artifacts and reports
+/models/
