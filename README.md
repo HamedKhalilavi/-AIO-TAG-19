@@ -43,3 +43,51 @@ Expected Results / Competition Expectations
 The solution should demonstrate accurate and reliable delivery time predictions on unseen orders. Evaluation should use appropriate regression metrics, such as Mean Absolute Error (MAE), Root Mean Squared Error (RMSE), or the coefficient of determination (R²).
 
 The solution should also provide meaningful insights into factors associated with delivery delays, while avoiding unsupported conclusions about causation. Training and evaluation should be designed to prevent information from actual future delivery outcomes from leaking into the model’s input features.
+
+---
+
+## Run the application
+
+Requires Python 3.11 or newer. The dashboard runs locally with a Python API and a responsive HTML/CSS/JavaScript interface based on the reference image in this repository.
+
+```powershell
+python -m pip install -r requirements.txt
+python main.py prepare
+python main.py train
+python main.py
+```
+
+Open [the dashboard](http://127.0.0.1:8000). If that port is occupied, use `python main.py --port 8001` and open [port 8001](http://127.0.0.1:8001).
+
+The data preparation step reads `DATA/RAW` and writes `DATA/Cleaned`. Skip preparation or training when their current outputs already exist. Models and datasets stay local and are ignored by Git. Training uses at most 100,000 records per source by default; `python main.py train --max-rows 0` fits all eligible training records.
+
+## Implemented capabilities
+
+- **ETA:** estimated duration and completion date for a new order, plus CSV batch prediction for up to 5,000 orders.
+- **Delay risk:** a separate gradient-boosting classifier, calibrated on temporal validation with a frozen base estimator. Reports held-out ROC AUC and Brier score. Available for Olist and DataCo, where a promise and lateness label exist.
+- **Prediction uncertainty:** a symmetric empirical band based on the 90th percentile of temporal-validation absolute errors, with measured test-period coverage. This is not a guaranteed confidence level for an individual new order.
+- **Carrier performance:** import a UTF-8 CSV with `source_dataset,order_id,carrier_name`. Real matched companies receive observed order counts, mean duration, late share, and test MAE where matched test orders exist. Names are absent from the original datasets; the dashboard does not invent them. Imports are saved locally in `DATA/Enrichment` and are used for analytics, not as new model features.
+- **Delay heatmap:** observed late share in 2° geographic bins with at least 20 orders. Olist contains both valid geographic coordinates and promised delivery times. Anonymous LaDe coordinates are never treated as latitude/longitude. The Brazil outline is from [Natural Earth](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_admin_0_countries.geojson).
+- **What-if:** compare dispatch hour, route distance, shipment weight, order size, or promised duration when recorded by the selected source. These show model sensitivity, not causal intervention effects.
+- **Shipping recommendations:** compare recorded DataCo shipping methods using the same order and each service's historical promised duration. Rank by estimated duration and display delay risk. Shipping cost is not available; the app does not claim cost optimization.
+- **Error analysis:** actual-vs-predicted and residual scatter plots, mean signed error, 90th percentile absolute error, underestimation rate, largest errors, and full CSV export.
+
+## Evaluation and data meaning
+
+Each source has its own model: Olist measures order placement to customer receipt, LaDe measures courier acceptance to delivery, and DataCo supplies reported shipping duration rather than verified customer receipt. Pickup-only data is retained during preparation but excluded from delivery training.
+
+Within each source, the latest historical period is held out for testing. A separate temporal validation period selects the regression model against a median baseline. Orders whose completion overlaps the next period are purged. Imputers and encoders are fitted on training data, never on the test period. Missing prediction inputs use saved training medians or typical values; approximate city coordinates may be derived from training records. More complete order inputs generally better match the evaluation conditions. LaDe has no year, so no invented year or weekday is used as a feature.
+
+Weather, traffic, carrier identity, and shipping costs are absent from the supplied model inputs. The UI exposes unavailable analyses explicitly. The three supplied AWS repositories are recorded in `resources/external_sources.json` as software/example references; they are not labeled delivery datasets and were not inserted into model training.
+
+## Additional commands
+
+```powershell
+python main.py evaluate
+python main.py predict --source olist --input orders.csv --predictions predictions.csv
+python main.py prepare --config DATA/RAW/dataset_config.example.json
+```
+
+Adjust the example mapping before using it for a new dataset. File mappings declare the source, target definition, column names, and duration unit. Unknown layouts are listed in `DATA/Cleaned/data_report.json` instead of silently being used with guessed targets.
+
+The local API reference is at [/docs](http://127.0.0.1:8000/docs). Model runs are versioned under `models/runs`; an atomic `models/current.json` pointer selects the active run. The dashboard can retrain models in the background and continues serving the previous completed run until a new run succeeds. Batch order files are processed in memory and are not used to retrain models.

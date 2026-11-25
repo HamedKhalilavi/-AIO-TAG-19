@@ -12,3 +12,6 @@ venv/
 
 # Generated model artifacts and reports
 /models/
+
+# Local prediction exports
+/predictions.csv

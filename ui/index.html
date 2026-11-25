@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#245460">
+  <meta name="description" content="Predict delivery duration, understand shipment patterns, and evaluate real logistics models.">
+  <title>Shipping Intelligence — Delivery Analytics</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+ <defs>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7l9-5Z"/><path d="m3 7 9 5 9-5M12 12v10M7.5 4.5l9 5v5"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-8 9 8M5 9v12h5v-7h4v7h5V9"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-8l1-7Z"/></symbol>
+  <symbol id="i-bars" viewBox="0 0 24 24"><path d="M4 20v-6h4v6M10 20V9h4v11M16 20V3h4v17"/></symbol>
+  <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 3h10v6a5 5 0 0 1-10 0V3ZM7 5H3v3a4 4 0 0 0 5 4m9-7h4v3a4 4 0 0 1-5 4M12 14v6m-4 1h8"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></symbol>
+  <symbol id="i-truck" viewBox="0 0 24 24"><path d="M2 5h12v12H2V5Zm12 5h4l4 4v3h-8"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="11" cy="13" r="8"/><circle cx="11" cy="13" r="4"/><path d="m11 13 9-10m-5 0h5v5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-trend" viewBox="0 0 24 24"><path d="m3 17 6-6 4 3 8-10m-6 0h6v6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 0 1 14 0Z"/><circle cx="12" cy="9" r="2"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 11h18m-13 4h2m4 0h2m-8 3h2"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Zm8-1v4m-2-2h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m7 12 3 3 7-7"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M8 16c0-3-3-3-3-7a7 7 0 1 1 14 0c0 4-3 4-3 7H8Zm1 3h6m-5 3h4"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7a9 9 0 1 0 1 8M20 2v6h-6"/></symbol>
+  <symbol id="i-weight" viewBox="0 0 24 24"><path d="M6 7h12l3 14H3L6 7Z"/><circle cx="12" cy="5" r="3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7l10-5Zm-10 10 10 5 10-5M2 17l10 5 10-5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+ </defs>
+</svg>
+<a class="skip-link" href="#main">Skip to dashboard</a>
+<aside class="sidebar">
+ <a class="brand" href="#overview" aria-label="Shipping Intelligence home"><svg class="brand-cube"><use href="#i-cube"/></svg><span>Shipping<br>Intelligence<span class="brand-caption">DELIVERY ANALYTICS</span></span></a>
+ <div class="nav-label">WORKSPACE</div>
+ <nav aria-label="Main navigation">
+  <a class="nav-item active" href="#overview" aria-label="Overview" title="Overview"><svg><use href="#i-home"/></svg><span>Overview</span><span class="nav-dot"></span></a>
+  <a class="nav-item" href="#prediction" aria-label="Prediction" title="Prediction"><svg><use href="#i-bolt"/></svg><span>Prediction</span></a>
+  <a class="nav-item" href="#insights" aria-label="Insights" title="Insights"><svg><use href="#i-bars"/></svg><span>Insights</span></a>
+  <a class="nav-item" href="#performance" aria-label="Model Performance" title="Model Performance"><svg><use href="#i-trophy"/></svg><span>Model Performance</span></a>
+  <a class="nav-item" href="#decision-lab" aria-label="Decision Intelligence" title="Decision Intelligence"><svg><use href="#i-target"/></svg><span>Decision Intelligence</span></a>
+  <a class="nav-item" href="#orders" aria-label="Batch Predictions" title="Batch Predictions"><svg><use href="#i-layers"/></svg><span>Batch Predictions</span></a>
+  <button class="nav-item" id="about-button" aria-label="About and Sources" title="About and Sources"><svg><use href="#i-info"/></svg><span>About & Sources</span></button>
+ </nav>
+ <div class="sidebar-bottom">
+  <svg class="route-art" viewBox="0 0 210 132" aria-hidden="true"><defs><linearGradient id="truck-color" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b4f3e8"/><stop offset="1" stop-color="#42acb2"/></linearGradient></defs><path d="M-10 90c45-60 45 40 99 2S165 38 224 70" fill="none" stroke="#72d0d0" stroke-width="1.5" stroke-dasharray="4 6" opacity=".4"/><circle cx="30" cy="56" r="5" fill="#90dfd6"/><circle cx="177" cy="63" r="5" fill="#90dfd6"/><path d="m54 78 78-16v43l-78 8Z" fill="url(#truck-color)"/><path d="m132 76 22-4 24 23v14l-46 7Z" fill="#9ae4e1"/><path d="m138 80 15-3 14 15-29 4Z" fill="#285965"/><path d="m54 78 10 5 68-14v-7Z" fill="#d4fff5"/><circle cx="79" cy="112" r="11" fill="#173f4b"/><circle cx="79" cy="112" r="5" fill="#8ad2d0"/><circle cx="156" cy="112" r="11" fill="#173f4b"/><circle cx="156" cy="112" r="5" fill="#8ad2d0"/><path d="M28 95h21m-29 8h23m-15 9h14" stroke="#78ccc7" stroke-width="2"/></svg>
+  <p>Smarter shipping.<br><strong>Better-informed deliveries.</strong></p>
+  <div class="local-badge"><span></span> Local analytics workspace</div>
+ </div>
+</aside>
+<main id="main">
+ <header class="topbar">
+  <div class="heading-brand"><svg class="pulse" viewBox="0 0 42 35" aria-hidden="true"><path d="M1 19h9l4-10 6 23L27 3l5 21 3-5h6"/></svg><div><h1>Shipping Intelligence <span>— Intelligent Delivery Time Prediction</span></h1><p>Your shipments. A clearer picture.</p></div></div>
+  <div class="system-state"><span class="status-dot" id="status-dot"></span><span id="system-status">Connecting…</span><span class="avatar" aria-label="Local workspace">SI</span></div>
+ </header>
+ <div class="workspace-toolbar">
+  <div class="dataset-control"><svg><use href="#i-layers"/></svg><label for="dataset-select">Dataset</label><select id="dataset-select" aria-label="Dataset"><option>Loading datasets…</option></select></div>
+  <div class="toolbar-right"><span class="scope-tag" id="target-label">Historical logistics data</span><div class="unit-switch" aria-label="Duration unit"><button class="selected" data-unit="days" aria-pressed="true">Days</button><button data-unit="hours" aria-pressed="false">Hours</button></div></div>
+ </div>
+ <div id="global-error" class="error-banner" role="alert" hidden></div>
+ <div class="dashboard-grid">
+  <section id="overview" class="panel overview-panel" aria-labelledby="overview-title">
+   <div class="panel-heading"><div><h2 id="overview-title"><svg><use href="#i-bars"/></svg><span class="section-number">1.</span> Overview</h2><p>Key metrics and delivery trends</p></div><span class="eyebrow">HISTORICAL DATA</span></div>
+   <div class="stat-grid">
+    <article class="stat-card"><svg><use href="#i-truck"/></svg><strong id="stat-duration">—</strong><span>Avg Delivery Time</span><small id="stat-orders">Loading orders</small></article>
+    <article class="stat-card"><svg><use href="#i-target"/></svg><strong id="stat-r2">—</strong><span>R² Score</span><small>Held-out test orders</small></article>
+    <article class="stat-card"><svg><use href="#i-clock"/></svg><strong id="stat-mae">—</strong><span>MAE</span><small>Mean absolute error</small></article>
+    <article class="stat-card"><svg><use href="#i-cube"/></svg><strong id="stat-rmse">—</strong><span>RMSE</span><small>Root mean squared error</small></article>
+   </div>
+   <div class="chart-heading"><h3><svg><use href="#i-trend"/></svg>Delivery Time Trend</h3><div class="chart-legend"><span><i class="dot"></i>Actual</span><span><i class="dash"></i>Predicted</span></div></div>
+   <div class="chart-area" id="trend-chart" aria-label="Actual and predicted delivery trend"></div>
+   <div class="chart-footnote"><span id="trend-note">Monthly averages of held-out orders</span><span class="tiny-pill">Temporal holdout</span></div>
+  </section>
+  <section id="prediction" class="panel prediction-panel" aria-labelledby="prediction-title">
+   <div class="panel-heading"><div><h2 id="prediction-title"><svg><use href="#i-bolt"/></svg><span class="section-number">2.</span> Prediction</h2><p>Estimate delivery time for a new order</p></div><button class="text-button" id="sample-button">Load example <span>↗</span></button></div>
+   <div class="prediction-layout">
+    <form id="prediction-form">
+     <div class="field" id="origin-field"><label for="origin">Origin</label><div class="input-wrap"><svg><use href="#i-pin"/></svg><select id="origin" name="origin_city"></select></div></div>
+     <div class="field"><label for="destination">Destination</label><div class="input-wrap"><svg><use href="#i-pin"/></svg><select id="destination" name="destination_city" required></select></div></div>
+     <div class="field" id="shipping-field"><label for="shipping">Transportation Method</label><div class="input-wrap"><svg><use href="#i-truck"/></svg><select id="shipping" name="shipping_mode"></select></div></div>
+     <div class="field"><label for="order-time">Order Time</label><div class="input-wrap"><svg><use href="#i-calendar"/></svg><input type="datetime-local" id="order-time" name="order_time" required></div></div>
+     <div class="field" id="weight-field"><label for="weight">Shipment Weight <span>(kg)</span></label><div class="input-wrap"><svg><use href="#i-weight"/></svg><input id="weight" type="number" min="0" max="100000" step="0.01" name="weight_kg" placeholder="e.g. 2.5"></div></div>
+     <details class="advanced-fields"><summary>More order details <span>+</span></summary><div class="field" id="distance-field"><label for="distance">Route distance (km)</label><input id="distance" name="distance_km" type="number" min="0" max="50000" step="0.1" placeholder="Optional"></div><div class="field" id="scheduled-field"><label for="scheduled">Promised duration (hours)</label><input id="scheduled" name="scheduled_duration_hours" type="number" min="0" max="24000" step="0.1" placeholder="Optional"></div><div class="field" id="items-field"><label for="items">Number of items</label><input id="items" name="item_count" type="number" min="1" max="100000" step="1" placeholder="Optional"></div><div class="field" id="region-field" hidden><label for="region">Delivery region</label><select id="region" name="region_id"></select></div><div class="field" id="location-x-field" hidden><label for="location-x">Destination X (anonymized)</label><input id="location-x" name="destination_x" type="number" step="any" placeholder="Optional"></div><div class="field" id="location-y-field" hidden><label for="location-y">Destination Y (anonymized)</label><input id="location-y" name="destination_y" type="number" step="any" placeholder="Optional"></div></details>
+     <button type="submit" class="primary-button" id="predict-button"><svg><use href="#i-spark"/></svg><span>Predict Delivery Time</span><span class="button-spinner" hidden></span></button>
+     <p id="form-error" class="form-error" role="alert" hidden></p>
+    </form>
+    <div class="prediction-results">
+     <div class="result-card" aria-live="polite"><div class="result-top"><svg class="result-clock"><use href="#i-clock"/></svg><div><h3 id="result-title">Predicted Delivery Time</h3><strong id="prediction-value">—</strong><p id="prediction-hours">Fill in your order to get an estimate</p></div></div><div id="prediction-range" class="prediction-range">An estimate based on historical shipping patterns.</div><div class="result-factors"><h3><svg><use href="#i-bars"/></svg>Key Factors</h3><ul id="prediction-factors"><li>Train a model to explore its predictions.</li></ul><small>Model associations, compared with typical training values.</small></div><button class="result-download" id="download-estimate" disabled><svg><use href="#i-download"/></svg>Save estimate</button></div>
+     <div class="prediction-evidence"><div><span>Delay risk</span><strong id="risk-value">—</strong></div><div><span>Historical band coverage</span><strong id="confidence-value">—</strong></div></div><p id="eta-value" class="eta-value"></p><div class="insight-callout"><svg><use href="#i-bulb"/></svg><p id="prediction-note">Predict with the information you know when the order is placed.</p></div>
+    </div>
+   </div>
+  </section>
+  <section id="insights" class="panel insights-panel" aria-labelledby="insights-title">
+   <div class="panel-heading"><div><h2 id="insights-title"><svg class="gold-icon"><use href="#i-bulb"/></svg><span class="section-number">3.</span> Insights</h2><p>Patterns associated with longer deliveries</p></div></div>
+   <div class="insights-layout"><div class="insight-block factors-block"><h3>Top Factors for Delivery Time</h3><p class="micro-copy">Validation MAE increase when shuffled</p><div id="importance-chart" class="horizontal-bars"></div></div><div class="insight-block delay-block"><h3>Delay Analysis</h3><div class="donut" id="delay-donut"><div><strong id="delay-value">—</strong><span id="delay-caption">Delayed<br>orders</span></div></div><div class="donut-legend"><span><i class="dot"></i>On time</span><span><i class="dot gold"></i>Delayed</span></div><p id="delay-note" class="micro-copy"></p></div><div class="insight-block segment-block"><h3 id="segment-heading">Delivery by Region</h3><div id="segment-list"></div><p class="micro-copy">Historical averages, not causal effects.</p></div></div>
+  </section>
+  <section id="performance" class="panel performance-panel" aria-labelledby="performance-title">
+   <div class="panel-heading"><div><h2 id="performance-title"><svg class="gold-icon"><use href="#i-trophy"/></svg><span class="section-number">4.</span> Model Performance</h2><p>Evaluate prediction accuracy on unseen orders</p></div><button id="model-details" class="icon-button" aria-label="View model details"><svg><use href="#i-info"/></svg></button></div>
+   <div class="performance-stats"><div><span>MAE</span><strong id="perf-mae">—</strong></div><div><span>RMSE</span><strong id="perf-rmse">—</strong></div><div><span>R² Score</span><strong id="perf-r2">—</strong></div></div>
+   <div class="performance-charts"><div><h3>Actual vs Predicted</h3><div id="scatter-chart" class="scatter-chart"></div></div><div><h3>Prediction Error</h3><p class="micro-copy">Absolute error on held-out orders</p><div id="error-chart" class="horizontal-bars compact"></div></div></div>
+   <div class="performance-footer"><span><i class="dot"></i><span id="active-model">No model trained yet</span></span><div><button class="text-button" id="train-button"><svg><use href="#i-refresh"/></svg>Train models</button><a class="text-button" id="export-report" href="/api/export/report" download><svg><use href="#i-download"/></svg>Report</a></div></div>
+   <div id="training-progress" class="training-progress" role="status" hidden><span class="spinner"></span><span id="training-message"></span></div>
+  </section>
+ </div>
+ <section id="decision-lab" class="decision-lab" aria-labelledby="decision-title">
+  <div class="lab-title"><div><span class="eyebrow">FROM PREDICTION TO PERSPECTIVE</span><h2 id="decision-title">Decision intelligence</h2><p>Explore risk, test alternatives, and understand where predictions fall short.</p></div><span class="tiny-pill">Powered by observed data</span></div>
+  <div class="intelligence-grid">
+   <article class="panel"><div class="panel-heading"><div><h2><svg><use href="#i-pin"/></svg>Delay Heatmap</h2><p>Where recorded deliveries exceed their promise</p></div><span class="tiny-pill" id="heatmap-source">Geographic analysis</span></div><div id="heatmap-chart" class="heatmap-chart"><div class="chart-empty">Loading geographic data…</div></div><div class="heatmap-legend"><span>Lower late share</span><span class="heatmap-gradient"></span><span>20%+ late</span></div><p id="heatmap-note" class="micro-copy"></p></article>
+   <article class="panel"><div class="panel-heading"><div><h2><svg><use href="#i-spark"/></svg>What-if Simulator</h2><p>Change one detail. Compare the model’s response.</p></div></div><div class="scenario-controls"><div class="field"><label for="scenario-feature">Change a feature</label><select id="scenario-feature"><option value="order_hour">Dispatch hour</option></select></div><div class="field"><label for="scenario-value" id="scenario-value-label">Alternative value</label><input id="scenario-value" type="number" min="0" max="23" step="1" value="18"></div><button class="primary-button" id="scenario-button">Compare scenario <svg><use href="#i-arrow"/></svg></button></div><div id="scenario-results" class="scenario-results"><p class="micro-copy">Uses the order details in the prediction form above.</p></div><p class="micro-copy">A model sensitivity comparison, not a causal estimate. Other details remain fixed.</p></article>
+   <article class="panel"><div class="panel-heading"><div><h2><svg><use href="#i-truck"/></svg>Shipping Performance</h2><p>Compare observed companies and shipping services</p></div><label class="text-button upload-label" for="carrier-file">Import carriers ↗<input id="carrier-file" type="file" accept=".csv,text/csv" hidden></label></div><div id="carrier-table" class="table-scroll"></div><p id="carrier-note" class="micro-copy"></p><div class="carrier-actions"><a class="text-button" href="/api/carriers/template" download>Carrier mapping template <svg><use href="#i-download"/></svg></a><span class="micro-copy">source_dataset · order_id · carrier_name</span></div><div id="service-table" class="table-scroll"></div></article>
+   <article class="panel"><div class="panel-heading"><div><h2><svg><use href="#i-bolt"/></svg>Smart Shipping Match</h2><p>Explore the fastest model-estimated service</p></div></div><div class="recommend-intro"><svg><use href="#i-target"/></svg><p>Compare the same order across methods recorded in the selected dataset, including their historical service promises.</p></div><button id="recommend-button" class="secondary-button">Compare shipping methods <svg><use href="#i-arrow"/></svg></button><div id="recommend-results" class="table-scroll"></div><p class="micro-copy" id="recommend-note">Recommendations use duration and show delay risk. Cost is not recorded.</p></article>
+   <article class="panel residual-panel"><div class="panel-heading"><div><h2><svg><use href="#i-trend"/></svg>Actual vs Predicted · Error Analysis</h2><p>Look beyond an average score to see the shape of prediction errors</p></div><a class="text-button" id="residual-export" href="/api/export/predictions?source=olist" download>Export all errors <svg><use href="#i-download"/></svg></a></div><div class="residual-summary"><div><span>Mean signed error</span><strong id="residual-bias">—</strong><small>Positive means overestimation</small></div><div><span>90th percentile absolute error</span><strong id="residual-p90">—</strong><small>Held-out test orders</small></div><div><span>Underestimated orders</span><strong id="residual-under">—</strong><small>Predicted duration below actual</small></div></div><div class="residual-layout"><div><h3>Residual vs Predicted Duration</h3><div id="residual-chart" class="residual-chart"></div><p class="micro-copy">Residual = predicted − actual. Points below zero represent underestimated delivery times.</p></div><div><h3>Largest Absolute Errors</h3><div id="residual-table" class="table-scroll"></div><p class="micro-copy">These are observed errors, not automatically identified operational causes.</p></div></div></article>
+  </div>
+ </section>
+ <section id="orders" class="panel batch-panel" aria-labelledby="batch-title"><div class="panel-heading"><div><h2 id="batch-title"><svg><use href="#i-layers"/></svg>More orders. One simple upload.</h2><p>Predict up to 5,000 orders from a CSV, or explore the held-out predictions.</p></div><a id="export-predictions" class="secondary-button" href="/api/export/predictions?source=olist" download><svg><use href="#i-download"/></svg>Export test predictions</a></div><div class="batch-body"><div class="upload-area"><svg><use href="#i-upload"/></svg><div><h3>Batch delivery predictions</h3><p>UTF-8 CSV · Up to 5 MB · Order details only</p></div><label class="secondary-button" for="batch-file">Choose CSV<input id="batch-file" type="file" accept=".csv,text/csv" hidden></label></div><div class="batch-guide"><a id="download-template" href="/api/template?source=olist" download>Download an order template <svg><use href="#i-arrow"/></svg></a><p id="batch-status" role="status">Use the selected dataset’s template to get started.</p></div></div></section>
+ <footer class="page-footer"><span>Shipping Intelligence <b>·</b> Built for better delivery decisions.</span><span>Historical data <b>·</b> Real model predictions <span class="footer-dot"></span></span></footer>
+</main>
+<dialog id="about-dialog"><div class="dialog-heading"><div><span class="eyebrow">SHIPPING INTELLIGENCE</span><h2>Behind the predictions</h2></div><button class="icon-button close-dialog" aria-label="Close"><svg><use href="#i-close"/></svg></button></div><div class="dialog-content" id="about-content"></div></dialog>
+<dialog id="model-dialog"><div class="dialog-heading"><div><span class="eyebrow">MEASURED, NOT ASSUMED</span><h2>Model evaluation</h2></div><button class="icon-button close-dialog" aria-label="Close"><svg><use href="#i-close"/></svg></button></div><div class="dialog-content" id="model-content"></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden></div>
+</body>
+</html>

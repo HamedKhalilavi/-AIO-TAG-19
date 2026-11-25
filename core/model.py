@@ -1,395 +1,293 @@
+"""Temporal, source-specific regression with persisted evaluation and explanations."""
 from __future__ import annotations
 
+import hashlib
 import json
-import warnings
+import logging
+import os
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Callable
 
 import joblib
 import numpy as np
 import pandas as pd
-
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestRegressor, StackingRegressor
+from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
+from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.frozen import FrozenEstimator
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.metrics import brier_score_loss, mean_absolute_error, mean_squared_error, r2_score, roc_auc_score
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.base import clone
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
+from threadpoolctl import threadpool_limits
+
+from core.data import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES, TARGET, read_table
+
+LOG = logging.getLogger(__name__)
+SOURCE_NAMES = {"olist": "Olist · E-commerce delivery", "dataco": "DataCo · Shipping operations", "lade": "LaDe · Last-mile delivery"}
+TARGET_LABELS = {"olist": "Order placed → customer delivery", "dataco": "Reported shipping duration", "lade": "Courier acceptance → delivery"}
+MODEL_NAMES = {"hist_gradient_boosting": "Gradient boosting", "ridge": "Ridge regression", "baseline": "Median baseline"}
 
 
-def read_table(path: str | Path) -> pd.DataFrame:
-    """Read CSV, Parquet or Excel files."""
-    path = Path(path)
-    suffix = path.suffix.lower()
-
-    if suffix == ".csv":
-        return pd.read_csv(path)
-    if suffix in {".parquet", ".pq"}:
-        return pd.read_parquet(path)
-    if suffix in {".xlsx", ".xls"}:
-        return pd.read_excel(path)
-
-    raise ValueError(f"Unsupported file format: {path.suffix}")
+def atomic_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    os.replace(temporary, path)
 
 
-def load_xy(
-    data_dir: str | Path,
-    target: str | None = None,
-) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame | None, pd.Series | None, str]:
-    """Load the prepared Xtrain/ytrain and optional Xtest/ytest files."""
+def data_signature(data_dir: Path) -> str:
+    digest = hashlib.sha256()
+    for name in ("shipments.parquet", "schema.json"):
+        with (data_dir / name).open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+    return digest.hexdigest()
+
+
+def prepare_features(frame: pd.DataFrame, columns: list[str] | None = None) -> pd.DataFrame:
+    result = frame.reindex(columns=columns or FEATURES).copy()
+    for col in result:
+        if col in NUMERIC_FEATURES:
+            result[col] = pd.to_numeric(result[col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
+        else:
+            result[col] = result[col].astype("string").astype(object).where(result[col].notna(), np.nan)
+    return result
+
+
+def load_xy(data_dir: str | Path, target: str | None = None):
     data_dir = Path(data_dir)
+    target = target or TARGET
+    pairs = []
+    for split in ("train", "test"):
+        xp, yp = data_dir / f"X{split}.parquet", data_dir / f"y{split}.csv"
+        if not xp.exists() or not yp.exists():
+            if split == "train":
+                raise FileNotFoundError("Prepared data is missing. Run: python main.py prepare")
+            pairs.extend([None, None])
+            continue
+        x, y = read_table(xp), read_table(yp)
+        if len(x) != len(y):
+            raise ValueError(f"{split} feature/target row counts differ")
+        y = pd.to_numeric(y[target], errors="coerce")
+        valid = y.notna() & np.isfinite(y) & y.ge(0)
+        pairs.extend([prepare_features(x.loc[valid]).reset_index(drop=True), y.loc[valid].reset_index(drop=True)])
+    return *pairs, target
 
-    required = ["Xtrain.parquet", "ytrain.csv"]
-    missing = [name for name in required if not (data_dir / name).exists()]
-    if missing:
-        raise FileNotFoundError(
-            f"Missing files in {data_dir}: {', '.join(missing)}"
-        )
 
-    X_train = read_table(data_dir / "Xtrain.parquet")
-    y_frame = read_table(data_dir / "ytrain.csv")
+def make_preprocessor(frame: pd.DataFrame, scale_numeric: bool = False):
+    numeric = [c for c in frame if c in NUMERIC_FEATURES]
+    categorical = [c for c in frame if c not in numeric]
+    return ColumnTransformer([
+        ("num", Pipeline([("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
+                          ("scale", StandardScaler() if scale_numeric else "passthrough")]), numeric),
+        ("cat", Pipeline([("imputer", SimpleImputer(strategy="constant", fill_value="Unknown", keep_empty_features=True)),
+                          ("encode", OneHotEncoder(handle_unknown="ignore", min_frequency=10, sparse_output=True))]), categorical),
+    ], sparse_threshold=1.0)
 
-    if target:
-        if target not in y_frame.columns:
-            raise ValueError(
-                f"Target '{target}' not found in ytrain. "
-                f"Available columns: {list(y_frame.columns)}"
-            )
-        target_col = target
-    elif y_frame.shape[1] == 1:
-        target_col = y_frame.columns[0]
+
+def calculate_metrics(actual, predicted) -> dict:
+    actual, predicted = np.asarray(actual), np.maximum(0, np.asarray(predicted))
+    r2 = float(r2_score(actual, predicted)) if len(actual) > 1 else None
+    return {"MAE": float(mean_absolute_error(actual, predicted)),
+            "RMSE": float(np.sqrt(mean_squared_error(actual, predicted))),
+            "R2": r2 if r2 is not None and np.isfinite(r2) else None}
+
+
+def event_times(frame: pd.DataFrame, column: str) -> pd.Series:
+    values = frame[column].astype("string").copy()
+    missing_year = ~frame["timestamp_year_known"].fillna(False).astype(bool)
+    values.loc[missing_year] = "2000-" + values.loc[missing_year]
+    return pd.to_datetime(values, format="mixed", errors="coerce")
+
+
+def temporal_validation(frame: pd.DataFrame, fraction: float = 0.2):
+    start, end = event_times(frame, "started_at"), event_times(frame, "completed_at")
+    times = start.dropna().drop_duplicates().sort_values()
+    if len(times) < 3:
+        raise ValueError("Need at least three distinct training timestamps")
+    boundary = times.iloc[min(len(times) - 1, max(1, int(len(times) * (1 - fraction))))]
+    fit = frame.loc[start.lt(boundary) & end.lt(boundary)]
+    valid = frame.loc[start.ge(boundary) & end.ge(start)]
+    if len(fit) < 30 or len(valid) < 20:
+        raise ValueError("Not enough completed orders for temporal validation")
+    return fit, valid, len(frame) - len(fit) - len(valid)
+
+
+def make_estimator(name: str, frame: pd.DataFrame):
+    if name == "baseline":
+        return DummyRegressor(strategy="median")
+    if name == "ridge":
+        regressor = Pipeline([("preprocessor", make_preprocessor(frame, True)), ("model", Ridge(alpha=40, solver="lsqr"))])
+    elif name == "hist_gradient_boosting":
+        cats = [c for c in frame if c in CATEGORICAL_FEATURES]
+        nums = [c for c in frame if c not in cats]
+        preprocessor = ColumnTransformer([
+            ("cat", Pipeline([("impute", SimpleImputer(strategy="constant", fill_value="Unknown", keep_empty_features=True)),
+                              ("encode", OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1,
+                                                        encoded_missing_value=-1, max_categories=200))]), cats),
+            ("num", "passthrough", nums),
+        ], sparse_threshold=0)
+        regressor = Pipeline([("preprocessor", preprocessor), ("model", HistGradientBoostingRegressor(
+            loss="absolute_error", max_iter=140, learning_rate=0.075, max_leaf_nodes=25,
+            min_samples_leaf=35, l2_regularization=8, early_stopping=False,
+            categorical_features=list(range(len(cats))), random_state=42))])
     else:
-        candidates = [
-            c for c in y_frame.columns
-            if any(word in str(c).lower() for word in
-                   ("target", "delivery_time", "delivery_days", "duration", "time"))
-        ]
-        if len(candidates) == 1:
-            target_col = candidates[0]
-        else:
-            raise ValueError(
-                "ytrain.csv has multiple columns. Pass --target with the "
-                f"correct target column. Available: {list(y_frame.columns)}"
-            )
-
-    y_train = pd.to_numeric(y_frame[target_col], errors="coerce")
-    valid = y_train.notna()
-    X_train = X_train.loc[valid].reset_index(drop=True)
-    y_train = y_train.loc[valid].reset_index(drop=True)
-
-    X_test = y_test = None
-    x_test_path = data_dir / "Xtest.parquet"
-    y_test_path = data_dir / "ytest.csv"
-
-    if x_test_path.exists() and y_test_path.exists():
-        X_test = read_table(x_test_path)
-        y_test_frame = read_table(y_test_path)
-
-        if target_col in y_test_frame.columns:
-            y_test = pd.to_numeric(y_test_frame[target_col], errors="coerce")
-        elif y_test_frame.shape[1] == 1:
-            y_test = pd.to_numeric(y_test_frame.iloc[:, 0], errors="coerce")
-        else:
-            raise ValueError(
-                "Cannot identify target column in ytest.csv. "
-                f"Available: {list(y_test_frame.columns)}"
-            )
-
-        valid_test = y_test.notna()
-        X_test = X_test.loc[valid_test].reset_index(drop=True)
-        y_test = y_test.loc[valid_test].reset_index(drop=True)
-
-    if not pd.api.types.is_numeric_dtype(y_train):
-        raise TypeError("Regression target must be numeric.")
-
-    return X_train, y_train, X_test, y_test, str(target_col)
+        raise ValueError(f"Unknown model: {name}")
+    return TransformedTargetRegressor(regressor=regressor, func=np.log1p, inverse_func=np.expm1, check_inverse=False)
 
 
-def make_preprocessor(X: pd.DataFrame, scale_numeric: bool = False):
-    """Build preprocessing for mixed numeric/categorical tabular data."""
-    numeric_cols = X.select_dtypes(include=["number", "bool"]).columns.tolist()
-    categorical_cols = [c for c in X.columns if c not in numeric_cols]
-
-    numeric_steps = [("imputer", SimpleImputer(strategy="median"))]
-    if scale_numeric:
-        numeric_steps.append(("scaler", StandardScaler()))
-
-    numeric_pipeline = Pipeline(numeric_steps)
-    categorical_pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="most_frequent")),
-        ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=True)),
-    ])
-
-    transformers = []
-    if numeric_cols:
-        transformers.append(("num", numeric_pipeline, numeric_cols))
-    if categorical_cols:
-        transformers.append(("cat", categorical_pipeline, categorical_cols))
-
-    if not transformers:
-        raise ValueError("No usable feature columns were found.")
-
-    return ColumnTransformer(
-        transformers=transformers,
-        remainder="drop",
-        sparse_threshold=1.0,
-    )
+def predict_hours(estimator, frame: pd.DataFrame) -> np.ndarray:
+    inputs = np.zeros((len(frame), 1)) if isinstance(estimator, DummyRegressor) else frame
+    with threadpool_limits(limits=6):
+        return np.maximum(0, estimator.predict(inputs))
 
 
-def calculate_metrics(y_true, y_pred) -> dict[str, float]:
-    return {
-        "MAE": float(mean_absolute_error(y_true, y_pred)),
-        "RMSE": float(np.sqrt(mean_squared_error(y_true, y_pred))),
-        "R2": float(r2_score(y_true, y_pred)),
-    }
+def fit_estimator(estimator, frame: pd.DataFrame, target: pd.Series):
+    inputs = np.zeros((len(frame), 1)) if isinstance(estimator, DummyRegressor) else frame
+    with threadpool_limits(limits=6):
+        return estimator.fit(inputs, target)
 
 
-def _optional_estimators():
-    """Return optional libraries only when they are installed."""
-    estimators: dict[str, Any] = {}
-
-    try:
-        from catboost import CatBoostRegressor
-        estimators["catboost"] = CatBoostRegressor(
-            iterations=700,
-            depth=8,
-            learning_rate=0.04,
-            loss_function="RMSE",
-            verbose=False,
-            random_seed=42,
-            allow_writing_files=False,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from xgboost import XGBRegressor
-        estimators["xgboost"] = XGBRegressor(
-            n_estimators=700,
-            max_depth=7,
-            learning_rate=0.04,
-            subsample=0.85,
-            colsample_bytree=0.85,
-            objective="reg:squarederror",
-            eval_metric="rmse",
-            random_state=42,
-            n_jobs=-1,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from lightgbm import LGBMRegressor
-        estimators["lightgbm"] = LGBMRegressor(
-            n_estimators=700,
-            learning_rate=0.04,
-            num_leaves=31,
-            subsample=0.85,
-            colsample_bytree=0.85,
-            random_state=42,
-            n_jobs=-1,
-            verbosity=-1,
-        )
-    except ImportError:
-        pass
-
-    return estimators
+def sample_rows(frame: pd.DataFrame, limit: int) -> pd.DataFrame:
+    return frame.sample(limit, random_state=42).sort_index() if limit and len(frame) > limit else frame
 
 
-class DeliveryTimeModelManager:
-    """Train, compare, persist and predict with regression models."""
+def feature_importance(estimator, frame: pd.DataFrame, target: pd.Series) -> list[dict]:
+    # The held-out test set never selects features, models or error bands.
+    if isinstance(estimator, DummyRegressor):
+        return []
+    baseline = mean_absolute_error(target, predict_hours(estimator, frame))
+    rng = np.random.default_rng(42)
+    rows = []
+    for col in frame:
+        if frame[col].nunique(dropna=False) < 2:
+            continue
+        shuffled = frame.copy()
+        shuffled[col] = rng.permutation(shuffled[col].to_numpy())
+        increase = max(0.0, float(mean_absolute_error(target, predict_hours(estimator, shuffled)) - baseline))
+        rows.append({"feature": col, "mae_increase_hours": increase})
+    return sorted(rows, key=lambda r: r["mae_increase_hours"], reverse=True)[:10]
 
-    AVAILABLE_MODELS = {
-        "ridge",
-        "random_forest",
-        "catboost",
-        "xgboost",
-        "lightgbm",
-        "stacking",
-    }
 
-    def __init__(self, output_dir: str | Path = "models"):
-        self.output_dir = Path(output_dir)
-        self.artifacts_dir = self.output_dir / "artifacts"
-        self.reports_dir = self.output_dir / "reports"
-        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        self.reports_dir.mkdir(parents=True, exist_ok=True)
-
-        self.models: dict[str, Any] = {}
-        self.validation_results: dict[str, dict[str, float]] = {}
-        self.test_results: dict[str, dict[str, float]] = {}
-        self.best_model_name: str | None = None
-
-    def _build_estimators(self, selected: list[str], X: pd.DataFrame):
-        available = {
-            "ridge": Ridge(alpha=1.0),
-            "random_forest": RandomForestRegressor(
-                n_estimators=350,
-                min_samples_leaf=2,
-                max_features=1.0,
-                random_state=42,
-                n_jobs=-1,
-            ),
+def train_models(data_dir: Path, output_dir: Path, *, max_rows: int = 100000,
+                 selected: tuple[str, ...] = ("ridge", "hist_gradient_boosting"),
+                 progress: Callable[[str], None] = LOG.info) -> dict:
+    data_dir, output_dir = Path(data_dir), Path(output_dir)
+    signature = data_signature(data_dir)
+    frame = pd.read_parquet(data_dir / "shipments.parquet")
+    frame = frame.loc[frame["task_type"].isin(["delivery", "shipping"])].copy()
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    run_dir = output_dir / "runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    report = {"run_id": run_id, "trained_at": datetime.now(timezone.utc).isoformat(), "data_signature": signature,
+              "target_unit": "hours", "selection": "lowest temporal-validation MAE", "sources": {}}
+    models = list(dict.fromkeys(["baseline", *selected]))
+    unknown = set(models) - set(MODEL_NAMES)
+    if unknown:
+        raise ValueError(f"Unsupported models: {sorted(unknown)}")
+    for source, group in frame.groupby("source_dataset", sort=True):
+        train, test = group.loc[group["split"].eq("train")], group.loc[group["split"].eq("test")]
+        definitions = group["target_definition"].dropna().unique()
+        if len(definitions) != 1:
+            raise ValueError(f"{source} contains different duration definitions; use separate source identifiers")
+        if train.empty or test.empty:
+            continue
+        fit, valid, purged = temporal_validation(train)
+        fit, refit = sample_rows(fit, max_rows), sample_rows(train, max_rows)
+        columns = [c for c in FEATURES if fit[c].notna().any() and fit[c].nunique(dropna=False) > 1]
+        if not columns:
+            raise ValueError(f"No usable features for {source}")
+        xfit, xvalid = prepare_features(fit, columns), prepare_features(valid, columns)
+        candidates, scores = {}, []
+        for name in models:
+            progress(f"{source}: training {MODEL_NAMES[name]} on {len(fit):,} orders")
+            estimator = make_estimator(name, xfit)
+            fit_estimator(estimator, xfit, fit[TARGET])
+            score = calculate_metrics(valid[TARGET], predict_hours(estimator, xvalid))
+            scores.append({"model": name, "name": MODEL_NAMES[name], **score})
+            candidates[name] = estimator
+        scores.sort(key=lambda r: r["MAE"])
+        best = scores[0]["model"]
+        champion = candidates[best]
+        errors = np.abs(valid[TARGET].to_numpy() - predict_hours(champion, xvalid))
+        error_band = float(np.quantile(errors, 0.9, method="higher"))
+        explanation_rows = sample_rows(valid, 1000)
+        progress(f"{source}: measuring feature importance on temporal validation")
+        importance = feature_importance(champion, prepare_features(explanation_rows, columns), explanation_rows[TARGET])
+        progress(f"{source}: fitting selected model and evaluating the held-out test period")
+        fit_estimator(champion, prepare_features(refit, columns), refit[TARGET])
+        predicted = predict_hours(champion, prepare_features(test, columns))
+        baseline = DummyRegressor(strategy="median").fit(np.zeros((len(refit), 1)), refit[TARGET])
+        baseline_metrics = calculate_metrics(test[TARGET], baseline.predict(np.zeros((len(test), 1))))
+        predictions = test[["shipment_id", "order_id", "started_at", "duration_hours"]].copy()
+        predictions["predicted_hours"] = predicted
+        predictions["absolute_error_hours"] = np.abs(test[TARGET].to_numpy() - predicted)
+        predictions.to_parquet(run_dir / f"{source}_predictions.parquet", index=False)
+        defaults = {}
+        for col in columns:
+            values = refit[col].dropna()
+            defaults[col] = (float(pd.to_numeric(values).median()) if len(values) else None) if col in NUMERIC_FEATURES else (str(values.mode().iloc[0]) if len(values) else None)
+        risk_model, risk_metrics = None, None
+        labeled_fit = fit.loc[fit["is_late"].notna()]
+        labeled_valid = valid.loc[valid["is_late"].notna()]
+        labeled_test = test.loc[test["is_late"].notna()]
+        if (len(labeled_fit) and len(labeled_valid) and len(labeled_test)
+                and labeled_fit["is_late"].value_counts().min() >= 10
+                and labeled_valid["is_late"].nunique() == 2 and labeled_fit["is_late"].nunique() == 2):
+            progress(f"{source}: fitting and calibrating a separate delay-risk classifier")
+            template = make_estimator("hist_gradient_boosting", xfit).regressor
+            cat_count = len([c for c in columns if c in CATEGORICAL_FEATURES])
+            risk_base = Pipeline([("preprocessor", clone(template.named_steps["preprocessor"])),
+                                  ("model", HistGradientBoostingClassifier(max_iter=110, max_leaf_nodes=15,
+                                      min_samples_leaf=40, l2_regularization=10, early_stopping=False,
+                                      categorical_features=list(range(cat_count)), random_state=42))])
+            with threadpool_limits(limits=6):
+                risk_base.fit(prepare_features(labeled_fit, columns), labeled_fit["is_late"].astype(int))
+                # Keep the base frozen: the calibration period is never also
+                # used to fit the underlying classifier.
+                risk_model = CalibratedClassifierCV(FrozenEstimator(risk_base), method="sigmoid")
+                risk_model.fit(prepare_features(labeled_valid, columns), labeled_valid["is_late"].astype(int))
+                probabilities = risk_model.predict_proba(prepare_features(labeled_test, columns))[:, 1]
+            labels = labeled_test["is_late"].astype(int)
+            risk_metrics = {"brier_score": float(brier_score_loss(labels, probabilities)),
+                            "roc_auc": float(roc_auc_score(labels, probabilities)) if labels.nunique() == 2 else None,
+                            "calibration_rows": len(labeled_valid), "test_rows": len(labels),
+                            "observed_late_rate": float(labels.mean()), "mean_predicted_risk": float(probabilities.mean())}
+        bundle = {"estimator": champion, "risk_estimator": risk_model, "columns": columns, "source": source, "target_definition": str(definitions[0]),
+                  "defaults": defaults, "error_band_hours": error_band, "data_signature": signature,
+                  "importance": importance, "run_id": run_id}
+        joblib.dump(bundle, run_dir / f"{source}.joblib")
+        metrics = calculate_metrics(test[TARGET], predicted)
+        report["sources"][source] = {
+            "name": SOURCE_NAMES.get(source, source), "target_definition": str(definitions[0]),
+            "target_label": TARGET_LABELS.get(source, str(definitions[0])), "model": best, "model_name": MODEL_NAMES[best],
+            "train_rows_available": len(train), "fit_rows": len(refit), "validation_rows": len(valid),
+            "validation_fit_rows": len(fit), "validation_purged": purged, "test_rows": len(test),
+            "validation": scores, "metrics": metrics, "baseline_metrics": baseline_metrics,
+            "error_band_hours": error_band, "test_band_coverage": float((predictions["absolute_error_hours"] <= error_band).mean()),
+            "features": columns, "importance": importance, "risk_metrics": risk_metrics,
         }
-        available.update(_optional_estimators())
+    if not report["sources"]:
+        raise ValueError("No sources have valid training and test data. Prepare the data first.")
+    if signature != data_signature(data_dir):
+        raise RuntimeError("Dataset changed during training. Re-run training on the prepared dataset.")
+    atomic_json(run_dir / "report.json", report)
+    atomic_json(output_dir / "current.json", {"run_id": run_id, "data_signature": signature})
+    progress("Training complete. All metrics are from held-out orders.")
+    return report
 
-        missing = [name for name in selected if name not in available]
-        if missing:
-            raise ImportError(
-                f"These models are unavailable: {missing}. "
-                "Install their packages or remove them from --models."
-            )
 
-        estimators = {}
-        for name in selected:
-            estimator = available[name]
-            preprocessor = make_preprocessor(
-                X,
-                scale_numeric=(name == "ridge"),
-            )
-            estimators[name] = Pipeline([
-                ("preprocessor", preprocessor),
-                ("model", estimator),
-            ])
-
-        if "stacking" in selected:
-            base_names = [
-                name for name in ("random_forest", "xgboost", "lightgbm")
-                if name in estimators
-            ]
-            if len(base_names) < 2:
-                raise ValueError(
-                    "Stacking requires at least two of: random_forest, "
-                    "xgboost, lightgbm. Select/install at least two."
-                )
-
-            base_estimators = [
-                (name, clone(estimators[name])) for name in base_names
-            ]
-            stack_preprocessor = make_preprocessor(X)
-            estimators["stacking"] = Pipeline([
-                ("preprocessor", stack_preprocessor),
-                ("model", StackingRegressor(
-                    estimators=base_estimators,
-                    final_estimator=Ridge(alpha=1.0),
-                    cv=3,
-                    n_jobs=-1,
-                )),
-            ])
-
-        return estimators
-
-    def train(
-        self,
-        X_train: pd.DataFrame,
-        y_train: pd.Series,
-        selected_models: list[str] | None = None,
-        validation_size: float = 0.2,
-    ) -> pd.DataFrame:
-        from sklearn.model_selection import train_test_split
-
-        selected_models = selected_models or [
-            "ridge", "random_forest", "catboost", "xgboost", "lightgbm"
-        ]
-
-        unknown = set(selected_models) - self.AVAILABLE_MODELS
-        if unknown:
-            raise ValueError(f"Unknown model names: {sorted(unknown)}")
-
-        X_fit, X_valid, y_fit, y_valid = train_test_split(
-            X_train,
-            y_train,
-            test_size=validation_size,
-            random_state=42,
-        )
-
-        estimators = self._build_estimators(selected_models, X_train)
-        rows = []
-
-        for name, pipeline in estimators.items():
-            print(f"\n[TRAIN] {name}")
-            try:
-                pipeline.fit(X_fit, y_fit)
-                predictions = pipeline.predict(X_valid)
-                metrics = calculate_metrics(y_valid, predictions)
-
-                self.validation_results[name] = metrics
-                rows.append({"model": name, **metrics})
-                print(
-                    f"[VALIDATION] MAE={metrics['MAE']:.4f} | "
-                    f"RMSE={metrics['RMSE']:.4f} | R2={metrics['R2']:.4f}"
-                )
-
-                # Refit the selected model on all available training rows.
-                pipeline.fit(X_train, y_train)
-                self.models[name] = pipeline
-
-                artifact_path = self.artifacts_dir / f"{name}.joblib"
-                joblib.dump(pipeline, artifact_path)
-                print(f"[SAVED] {artifact_path}")
-
-            except Exception as exc:
-                warnings.warn(f"Model '{name}' failed and was skipped: {exc}")
-
-        if not rows:
-            raise RuntimeError("All model training attempts failed.")
-
-        results = pd.DataFrame(rows).sort_values("MAE").reset_index(drop=True)
-        self.best_model_name = str(results.iloc[0]["model"])
-
-        results.to_csv(
-            self.reports_dir / "validation_results.csv",
-            index=False,
-        )
-        self._save_metadata()
-
-        print(f"\n[BEST MODEL] {self.best_model_name}")
-        return results
-
-    def evaluate_test(
-        self,
-        X_test: pd.DataFrame,
-        y_test: pd.Series,
-    ) -> pd.DataFrame:
-        """Evaluate already-trained models on the held-out test set."""
-        rows = []
-
-        for name, model in self.models.items():
-            predictions = model.predict(X_test)
-            metrics = calculate_metrics(y_test, predictions)
-            self.test_results[name] = metrics
-            rows.append({"model": name, **metrics})
-
-        results = pd.DataFrame(rows).sort_values("MAE").reset_index(drop=True)
-        results.to_csv(self.reports_dir / "test_results.csv", index=False)
-        self._save_metadata()
-        return results
-
-    def predict(self, X: pd.DataFrame, model_name: str | None = None):
-        name = model_name or self.best_model_name
-        if not name:
-            raise RuntimeError("No trained model is available.")
-        if name not in self.models:
-            path = self.artifacts_dir / f"{name}.joblib"
-            if not path.exists():
-                raise FileNotFoundError(f"Model artifact not found: {path}")
-            self.models[name] = joblib.load(path)
-        return self.models[name].predict(X)
-
-    def load_model(self, model_name: str):
-        path = self.artifacts_dir / f"{model_name}.joblib"
-        if not path.exists():
-            raise FileNotFoundError(f"Model artifact not found: {path}")
-        self.models[model_name] = joblib.load(path)
-        return self.models[model_name]
-
-    def _save_metadata(self):
-        metadata = {
-            "best_model": self.best_model_name,
-            "validation_results": self.validation_results,
-            "test_results": self.test_results,
-        }
-        with open(self.reports_dir / "metadata.json", "w", encoding="utf-8") as file:
-            json.dump(metadata, file, indent=4, ensure_ascii=False)
+def load_report(output_dir: Path) -> tuple[dict | None, Path | None]:
+    pointer = Path(output_dir) / "current.json"
+    if not pointer.exists():
+        return None, None
+    run_id = json.loads(pointer.read_text(encoding="utf-8"))["run_id"]
+    if not run_id.replace("T", "").replace("Z", "").isdigit():
+        raise ValueError("Invalid saved model run identifier")
+    run_dir = Path(output_dir) / "runs" / run_id
+    return json.loads((run_dir / "report.json").read_text(encoding="utf-8")), run_dir
