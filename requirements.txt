@@ -9,3 +9,6 @@ threadpoolctl>=3.5
 fastapi>=0.115
 uvicorn>=0.30
 python-multipart>=0.0.18
+lightgbm>=4.0
+xgboost>=2.0
+

@@ -19,7 +19,8 @@ def main():
     parser.add_argument("--raw-dir", type=Path, default=ROOT / "DATA" / "RAW")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--max-rows", type=int, default=100000, help="Per-source fit cap; 0 uses all training rows")
-    parser.add_argument("--models", default="ridge,hist_gradient_boosting")
+    parser.add_argument("--models", default="ridge,hist_gradient_boosting,lightgbm,xgboost",
+                        help="Candidate regression models (ridge, hist_gradient_boosting, lightgbm, xgboost, random_forest)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--input", type=Path, help="CSV of unseen orders for the predict command")

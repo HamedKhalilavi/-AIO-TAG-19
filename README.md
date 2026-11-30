@@ -48,7 +48,12 @@ The solution should also provide meaningful insights into factors associated wit
 
 ## Run the application
 
-Requires Python 3.11 or newer. The dashboard runs locally with a Python API and a responsive HTML/CSS/JavaScript interface based on the reference image in this repository.
+Requires Python 3.10 or newer. You can run the application directly using the platform runner scripts:
+
+- **Windows:** Double-click `RUN_ON_WINDOWS.bat`
+- **Linux / macOS:** Run `./RUN_ON_MAC_LINUX.sh`
+
+Or launch manually via command line:
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -57,7 +62,9 @@ python main.py train
 python main.py
 ```
 
-Open [the dashboard](http://127.0.0.1:8000). If that port is occupied, use `python main.py --port 8001` and open [port 8001](http://127.0.0.1:8001).
+Two complementary interfaces are available:
+- **Operations Dashboard:** [http://127.0.0.1:8000](http://127.0.0.1:8000) (full analytics, error distributions, geographic heatmap, carrier benchmarking, batch predictions)
+- **Competition Presentation View:** [http://127.0.0.1:8000/judge](http://127.0.0.1:8000/judge) (executive overview, live ETA inference, delay probability, what-if decision lab, and model scorecard)
 
 The data preparation step reads `DATA/RAW` and writes `DATA/Cleaned`. Skip preparation or training when their current outputs already exist. Models and datasets stay local and are ignored by Git. Training uses at most 100,000 records per source by default; `python main.py train --max-rows 0` fits all eligible training records.
 
@@ -91,3 +98,23 @@ python main.py prepare --config DATA/RAW/dataset_config.example.json
 Adjust the example mapping before using it for a new dataset. File mappings declare the source, target definition, column names, and duration unit. Unknown layouts are listed in `DATA/Cleaned/data_report.json` instead of silently being used with guessed targets.
 
 The local API reference is at [/docs](http://127.0.0.1:8000/docs). Model runs are versioned under `models/runs`; an atomic `models/current.json` pointer selects the active run. The dashboard can retrain models in the background and continues serving the previous completed run until a new run succeeds. Batch order files are processed in memory and are not used to retrain models.
+
+## Algorithms and Model Selection
+
+The training pipeline uses temporal validation (held-out historical period) to compare candidate algorithms against a median baseline before selecting the champion regressor:
+
+- **LightGBM (`lightgbm`):** Gradient-boosted decision trees optimizing L1 loss (MAE) directly, with high efficiency on tabular logistics features.
+- **XGBoost (`xgboost`):** Regularized tree boosting with absolute error objective and L1/L2 leaf penalty terms.
+- **Hist Gradient Boosting (`hist_gradient_boosting`):** Fast histogram-binned tree regressor with native handling for sparse/dense tabular inputs.
+- **Random Forest (`random_forest`):** Averaging ensemble with variance reduction across deep tree estimators.
+- **Ridge Regression (`ridge`):** L2-regularized linear baseline with scaled numeric features and frequency-filtered one-hot categorical encoding.
+
+Candidate algorithms can be customized when training via CLI:
+```bash
+python main.py train --models lightgbm,xgboost,hist_gradient_boosting,ridge
+```
+
+## Competition-facing Presentation Dashboard
+
+A presentation-focused dashboard backed by the same live API is accessible at `/judge` (`http://127.0.0.1:8000/judge`). The page reads prepared datasets, model evaluation, real-time ETA predictions, delay-risk probabilities, what-if sensitivity comparisons, and shipping-service benchmarks directly from the application API. If prepared data or a trained model is missing, the dashboard cleanly displays the status and explains the setup requirements without displaying mock or fabricated metrics.
+

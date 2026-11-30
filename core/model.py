@@ -14,7 +14,11 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.dummy import DummyRegressor
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+from sklearn.ensemble import (
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
+    RandomForestRegressor,
+)
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.frozen import FrozenEstimator
@@ -25,12 +29,31 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
 
+try:
+    from lightgbm import LGBMRegressor
+    HAS_LIGHTGBM = True
+except ImportError:
+    HAS_LIGHTGBM = False
+
+try:
+    from xgboost import XGBRegressor
+    HAS_XGBOOST = True
+except ImportError:
+    HAS_XGBOOST = False
+
 from core.data import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES, TARGET, read_table
 
 LOG = logging.getLogger(__name__)
 SOURCE_NAMES = {"olist": "Olist · E-commerce delivery", "dataco": "DataCo · Shipping operations", "lade": "LaDe · Last-mile delivery"}
 TARGET_LABELS = {"olist": "Order placed → customer delivery", "dataco": "Reported shipping duration", "lade": "Courier acceptance → delivery"}
-MODEL_NAMES = {"hist_gradient_boosting": "Gradient boosting", "ridge": "Ridge regression", "baseline": "Median baseline"}
+MODEL_NAMES = {
+    "hist_gradient_boosting": "Hist Gradient Boosting",
+    "lightgbm": "LightGBM",
+    "xgboost": "XGBoost",
+    "random_forest": "Random Forest",
+    "ridge": "Ridge Regression",
+    "baseline": "Median Baseline",
+}
 
 
 def atomic_json(path: Path, value: dict) -> None:
@@ -136,6 +159,48 @@ def make_estimator(name: str, frame: pd.DataFrame):
             loss="absolute_error", max_iter=140, learning_rate=0.075, max_leaf_nodes=25,
             min_samples_leaf=35, l2_regularization=8, early_stopping=False,
             categorical_features=list(range(len(cats))), random_state=42))])
+    elif name == "lightgbm":
+        if not HAS_LIGHTGBM:
+            raise ImportError("lightgbm is not installed. Install it with: pip install lightgbm")
+        cats = [c for c in frame if c in CATEGORICAL_FEATURES]
+        nums = [c for c in frame if c not in cats]
+        preprocessor = ColumnTransformer([
+            ("cat", Pipeline([("impute", SimpleImputer(strategy="constant", fill_value="Unknown", keep_empty_features=True)),
+                              ("encode", OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1,
+                                                        encoded_missing_value=-1, max_categories=200))]), cats),
+            ("num", "passthrough", nums),
+        ], sparse_threshold=0)
+        regressor = Pipeline([("preprocessor", preprocessor), ("model", LGBMRegressor(
+            objective="regression_l1", n_estimators=150, learning_rate=0.07, num_leaves=31,
+            min_child_samples=30, subsample=0.85, colsample_bytree=0.85, random_state=42,
+            verbosity=-1, n_jobs=4))])
+    elif name == "xgboost":
+        if not HAS_XGBOOST:
+            raise ImportError("xgboost is not installed. Install it with: pip install xgboost")
+        cats = [c for c in frame if c in CATEGORICAL_FEATURES]
+        nums = [c for c in frame if c not in cats]
+        preprocessor = ColumnTransformer([
+            ("cat", Pipeline([("impute", SimpleImputer(strategy="constant", fill_value="Unknown", keep_empty_features=True)),
+                              ("encode", OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1,
+                                                        encoded_missing_value=-1, max_categories=200))]), cats),
+            ("num", Pipeline([("impute", SimpleImputer(strategy="median", keep_empty_features=True))]), nums),
+        ], sparse_threshold=0)
+        regressor = Pipeline([("preprocessor", preprocessor), ("model", XGBRegressor(
+            objective="reg:absoluteerror", n_estimators=140, learning_rate=0.07, max_depth=5,
+            subsample=0.85, colsample_bytree=0.85, reg_alpha=2.0, reg_lambda=5.0,
+            random_state=42, n_jobs=4))])
+    elif name == "random_forest":
+        cats = [c for c in frame if c in CATEGORICAL_FEATURES]
+        nums = [c for c in frame if c not in cats]
+        preprocessor = ColumnTransformer([
+            ("cat", Pipeline([("impute", SimpleImputer(strategy="constant", fill_value="Unknown", keep_empty_features=True)),
+                              ("encode", OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1,
+                                                        encoded_missing_value=-1, max_categories=200))]), cats),
+            ("num", Pipeline([("impute", SimpleImputer(strategy="median", keep_empty_features=True))]), nums),
+        ], sparse_threshold=0)
+        regressor = Pipeline([("preprocessor", preprocessor), ("model", RandomForestRegressor(
+            n_estimators=100, max_depth=12, min_samples_leaf=20, max_features="sqrt",
+            random_state=42, n_jobs=4))])
     else:
         raise ValueError(f"Unknown model: {name}")
     return TransformedTargetRegressor(regressor=regressor, func=np.log1p, inverse_func=np.expm1, check_inverse=False)
@@ -175,7 +240,7 @@ def feature_importance(estimator, frame: pd.DataFrame, target: pd.Series) -> lis
 
 
 def train_models(data_dir: Path, output_dir: Path, *, max_rows: int = 100000,
-                 selected: tuple[str, ...] = ("ridge", "hist_gradient_boosting"),
+                 selected: tuple[str, ...] = ("ridge", "hist_gradient_boosting", "lightgbm", "xgboost"),
                  progress: Callable[[str], None] = LOG.info) -> dict:
     data_dir, output_dir = Path(data_dir), Path(output_dir)
     signature = data_signature(data_dir)

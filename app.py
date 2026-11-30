@@ -155,4 +155,9 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
     def index():
         return FileResponse(ROOT / "ui" / "index.html")
 
+    @api.get("/judge")
+    def judge_dashboard():
+        """Competition-facing LOGIWISE presentation dashboard, backed by the live API."""
+        return FileResponse(ROOT / "ui" / "judge.html")
+
     return api
