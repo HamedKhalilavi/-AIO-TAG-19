@@ -1,18 +1,234 @@
 'use strict';
-const $=s=>document.querySelector(s);let catalog=null,dashboard=null,intel=null,prediction=null,source='olist';
-const fmt=(n,d=1)=>n==null||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:d});
-const hours=h=>h==null?'—':`${fmt(h)} h`;
-async function api(url,opts={}){const r=await fetch(url,opts);if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw Error(m)}return r.json()}
-function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.style.display='none',4500)}
-function status(ok,msg){$('#connection-label').textContent=ok?'Engine connected':'Engine unavailable';$('#connection-sub').textContent=msg;document.querySelector('.live-card .pulse').classList.toggle('on',ok);$('#data-status').textContent=ok?'Historical data connected':'Data setup required';document.querySelector('.asof .pulse').classList.toggle('on',ok)}
-function formValues(){const f=new FormData($('#prediction-form')),o={};for(const [k,v] of f){if(v!=='')o[k]=v}if(o.weight_kg){o.total_weight_g=Number(o.weight_kg)*1000;delete o.weight_kg}return o}
-function setOptions(el,values,placeholder){el.innerHTML=`<option value="">${placeholder}</option>`+(values||[]).map(v=>`<option>${String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</option>`).join('')}
-async function init(){try{catalog=await api('/api/catalog');if(!catalog.sources?.length){status(false,'No prepared shipment dataset found');$('#dataset-meta').textContent='No prepared dataset found. Add source files to DATA/RAW, then run the preparation pipeline.';toast('No prepared data found. Follow the setup instructions in README.');return}$('#source-select').innerHTML=catalog.sources.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');source=catalog.sources.some(s=>s.id==='olist')?'olist':catalog.sources[0].id;$('#source-select').value=source;await loadSource();status(true,`${catalog.total_delivery_rows.toLocaleString()} historical records available`);if(!catalog.ready)toast('Dataset loaded. Train the model to enable live predictions and evaluation.')}catch(e){status(false,e.message);$('#dataset-meta').textContent=e.message;toast(e.message)}}
-async function loadSource(){source=$('#source-select').value;prediction=null;$('#prediction-output').hidden=true;const info=catalog.sources.find(x=>x.id===source);dashboard=await api(`/api/dashboard?source=${source}`);$('#kpi-orders').textContent=dashboard.orders?.toLocaleString()??'—';$('#kpi-avg').textContent=dashboard.mean_hours==null?'—':`${fmt(dashboard.mean_hours)} h`;$('#kpi-late').textContent=dashboard.late_rate==null?'N/A':`${fmt(dashboard.late_rate*100)}%` ;$('#kpi-late-sub').textContent=dashboard.late_orders_with_promise?`${dashboard.late_orders_with_promise.toLocaleString()} orders with promise data`:'No promise outcome recorded';const perf=dashboard.performance;$('#kpi-model').textContent=perf?'VALIDATED':'NOT TRAINED';$('#kpi-model-sub').textContent=perf?perf.model_name:'Train to activate inference';$('#metric-mae').textContent=perf?.metrics?.MAE==null?'—':hours(perf.metrics.MAE);$('#metric-rmse').textContent=perf?.metrics?.RMSE==null?'—':hours(perf.metrics.RMSE);$('#metric-r2').textContent=perf?.metrics?.R2==null?'—':fmt(perf.metrics.R2,3);$('#metric-name').textContent=perf?.model_name||'—';$('#performance-note').innerHTML=perf?`<span>ⓘ</span> Test-period metrics are based on the latest historical holdout. Selected model: <b>${perf.model_name}</b>.`:'<span>ⓘ</span> No trained model is available for this dataset. Start training to populate measured evaluation metrics.';$('#risk-share').textContent=dashboard.late_rate==null?'N/A':`${fmt(dashboard.late_rate*100,0)}%`;$('.risk-ring').style.setProperty('--pct',`${(dashboard.late_rate||0)*100}%`);$('#risk-count').textContent=dashboard.late_orders_with_promise?.toLocaleString()||'Not available';$('#risk-note').textContent=dashboard.late_rate==null?'This source does not contain a usable promise outcome for late-share analysis.':'Observed late share among orders with recorded promise outcomes.';$('#segment-list').innerHTML=(dashboard.segments||[]).length?dashboard.segments.map(x=>`<div class="segment-row"><span>${x.name}</span><b>${hours(x.avg_hours)}</b><div class="segment-track"><i style="width:${Math.max(3,Math.min(100,x.avg_hours/Math.max(...dashboard.segments.map(z=>z.avg_hours))*100))}%"></i></div></div>`).join(''):'<span class="empty-state">No segment analysis available for this dataset.</span>';setOptions($('#origin-city'),info.options.origin_city,'Select origin');setOptions($('#destination-city'),info.options.destination_city,'Select destination');setOptions($('#shipping-mode'),info.options.shipping_mode,'Select service');const ex=info.example||{};$('#origin-city').value=ex.origin_city||'';$('#destination-city').value=ex.destination_city||'';$('#shipping-mode').value=ex.shipping_mode||'';$('#scenario-result').innerHTML='<span class="empty-state">Generate an ETA first, then test an alternative scenario.</span>';$('#recommend-result').innerHTML='<span class="empty-state">Enter shipment details and generate an ETA to compare options.</span>';$('#dataset-meta').textContent=`${info.name} · ${info.rows.toLocaleString()} records · ${info.target_label}`;if(perf){intel=await api(`/api/intelligence?source=${source}`)}else intel=null;}
-$('#source-select').addEventListener('change',()=>loadSource().catch(e=>toast(e.message)));
-$('#prediction-form').addEventListener('submit',async e=>{e.preventDefault();const btn=$('#predict-btn');btn.disabled=true;btn.textContent='Calculating…';try{const data=await api('/api/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source,features:formValues()})});prediction=data;$('#prediction-output').hidden=false;$('#pred-duration').textContent=hours(data.duration_hours);$('#pred-eta').textContent=data.eta?`Estimated completion · ${new Date(data.eta).toLocaleString()}`:'Duration estimate';$('#pred-range').textContent=`${hours(data.lower_hours)} – ${hours(data.upper_hours)}`;const riskValue=typeof data.delay_risk==='number'?data.delay_risk:(data.delay_risk?.probability??data.delay_risk?.risk);$('#pred-risk').textContent=riskValue==null?'Not available':`${fmt(riskValue*100,0)}%`;$('#pred-model').textContent=data.model;$('#pred-coverage').textContent=`${fmt(data.confidence?.supplied_feature_fraction*100,0)}%`;$('#pred-factors').innerHTML=(data.factors||[]).map(x=>`<span class="factor-chip">${x.feature.replaceAll('_',' ')} · ${x.difference_hours>0?'+':''}${fmt(x.difference_hours)}h</span>`).join('')||'<span class="empty-state">No feature-level explanation available.</span>';$('#pred-warnings').textContent=(data.warnings||[]).join(' · ');toast('ETA generated using the selected trained model.')}catch(err){toast(err.message)}finally{btn.disabled=false;btn.innerHTML='Generate ETA <b>↗</b>'}});
-$('#scenario-btn').addEventListener('click',async()=>{if(!prediction){toast('Generate an ETA first.');return}const key=$('#scenario-feature').value,val=Number($('#scenario-value').value);let changes={[key]:val};if(key==='total_weight_g')changes[key]=val*1000;try{const d=await api('/api/scenarios',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source,features:formValues(),scenarios:[{label:'Alternative scenario',changes}]})});const r=d.scenarios?.[0]||d.results?.[0]||d;const h=r.duration_hours??r.predicted_hours??r.prediction_hours;$('#scenario-result').innerHTML=`<div class="scenario-diff"><span>Baseline <b>${hours(prediction.duration_hours)}</b></span><span>Alternative <strong>${hours(h)}</strong></span></div>`;if(h==null)$('#scenario-result').innerHTML='<span class="empty-state">Scenario response received but no duration field was returned.</span>'}catch(e){toast(e.message)}});
-$('#recommend-btn').addEventListener('click',async()=>{if(!prediction){toast('Generate an ETA first.');return}try{const d=await api('/api/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source,features:formValues()})});const rows=d.options||d.recommendations||d.methods||d.results||[];$('#recommend-result').innerHTML=rows.length?rows.slice(0,6).map((r,i)=>`<div class="recommend-row"><span>${i===0?'✦ ':''}${r.name||r.shipping_mode||r.method||'Service'}</span><b>${hours(r.duration_hours??r.predicted_hours??r.mean_hours)}</b></div>`).join(''):'<span class="empty-state">'+(d.note||'No comparable shipping methods are available.')+'</span>'}catch(e){toast(e.message)}});
-$('#train-btn').addEventListener('click',async()=>{try{const d=await api('/api/train',{method:'POST'});$('#train-status').hidden=false;$('#train-status').textContent=d.message||'Training started';toast('Model training started. Keep this page open to refresh results when complete.');poll()}catch(e){toast(e.message)}});
-async function poll(){for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,3000));try{const j=await api('/api/training');$('#train-status').textContent=j.message||j.status;if(j.status==='succeeded'||j.status==='complete'||j.status==='completed'){catalog=await api('/api/catalog');await loadSource();toast('Training finished. Evaluation metrics refreshed.');return}if(j.status==='failed'){toast(j.message||'Training failed');return}}catch(e){}}}
+
+const $ = selector => document.querySelector(selector);
+const fmt = (n, digits = 1) => n == null ? '—' : Number(n).toLocaleString('en-US', {maximumFractionDigits: digits});
+const hours = n => n == null ? '—' : `${fmt(n)} h`;
+const percent = n => n == null ? '—' : `${fmt(n * 100)}%`;
+let historicalExample;
+
+async function api(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : response.statusText);
+  }
+  return response.json();
+}
+
+function post(url, payload) {
+  return api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+}
+
+function toast(message) {
+  const element = $('#toast');
+  element.textContent = message;
+  element.style.display = 'block';
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => {element.style.display = 'none';}, 4500);
+}
+
+function showStatus(ready, message) {
+  $('#connection-label').textContent = ready ? 'Engine connected' : 'Engine unavailable';
+  $('#connection-sub').textContent = message;
+  $('.live-card .pulse').classList.toggle('on', ready);
+  $('#data-status').textContent = ready ? message : 'Data setup required';
+  $('.asof .pulse').classList.toggle('on', ready);
+}
+
+function formValues() {
+  const form = $('#prediction-form');
+  const features = Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''));
+  if (features.weight_kg != null) {
+    features.total_weight_g = Number(features.weight_kg) * 1000;
+    delete features.weight_kg;
+  }
+  return features;
+}
+
+function loadHistoricalOrder() {
+  if (!historicalExample) return;
+  const fields = $('#prediction-form').elements;
+  for (const [name, feature] of [
+    ['origin_city', 'origin_city'], ['destination_city', 'destination_city'], ['order_time', 'order_time'],
+    ['distance_km', 'distance_km'], ['weight_kg', 'total_weight_g'], ['item_count', 'item_count'],
+    ['scheduled_duration_hours', 'scheduled_duration_hours'],
+  ]) {
+    const value = historicalExample[feature];
+    fields[name].value = value == null ? '' : name === 'weight_kg' ? value / 1000 : value;
+  }
+  $('#prediction-output').hidden = true;
+}
+
+function renderStates(states) {
+  const maxDuration = Math.max(...states.map(state => state.avg_hours), 1);
+  $('#segment-list').replaceChildren(...states.map(state => {
+    const row = document.createElement('div');
+    row.className = 'segment-row';
+    const name = document.createElement('span');
+    const duration = document.createElement('b');
+    const track = document.createElement('div');
+    const bar = document.createElement('i');
+    name.textContent = state.name;
+    duration.textContent = hours(state.avg_hours);
+    track.className = 'segment-track';
+    bar.style.width = `${100 * state.avg_hours / maxDuration}%`;
+    track.append(bar);
+    row.append(name, duration, track);
+    return row;
+  }));
+}
+
+function renderHoldout(example) {
+  const container = $('#held-out-order');
+  container.replaceChildren();
+  if (!example) {
+    container.textContent = 'Train the model to view an order from the test period.';
+    return;
+  }
+  for (const [label, value] of [
+    ['Order ID', example.order_id], ['Placed', example.started_at], ['Received', example.completed_at],
+    ['Observed duration', hours(example.actual_hours)], ['Model estimate', hours(example.predicted_hours)],
+    ['Absolute error', hours(example.absolute_error_hours)],
+  ]) {
+    const row = document.createElement('div');
+    row.className = 'evidence-row';
+    const name = document.createElement('span');
+    const detail = document.createElement('b');
+    name.textContent = label;
+    detail.textContent = value;
+    row.append(name, detail);
+    container.append(row);
+  }
+}
+
+async function init() {
+  try {
+    const [catalog, dashboard, sources] = await Promise.all([api('/api/catalog'), api('/api/dashboard'), api('/api/sources')]);
+    const info = catalog.sources[0];
+    const performance = dashboard.performance;
+    $('#kpi-orders').textContent = fmt(dashboard.orders, 0);
+    $('#kpi-avg').textContent = hours(dashboard.mean_hours);
+    $('#kpi-late').textContent = percent(dashboard.late_rate);
+    $('#kpi-late-sub').textContent = `${fmt(dashboard.late_orders_with_promise, 0)} orders with promised dates`;
+    $('#kpi-model').textContent = performance ? 'VALIDATED' : 'NOT TRAINED';
+    $('#kpi-model-sub').textContent = performance?.model_name ?? 'Train to activate inference';
+    $('#metric-mae').textContent = hours(performance?.metrics.MAE);
+    $('#metric-rmse').textContent = hours(performance?.metrics.RMSE);
+    $('#metric-r2').textContent = fmt(performance?.metrics.R2, 3);
+    $('#metric-name').textContent = performance?.model_name ?? '—';
+    const baseline = performance?.baseline_metrics.MAE;
+    const improvement = baseline > 0 ? 1 - performance.metrics.MAE / baseline : null;
+    $('#performance-note').textContent = performance
+      ? `Evaluated on ${fmt(performance.test_rows, 0)} historical test orders. Training median baseline MAE: ${hours(baseline)}.`
+      : 'Start training to populate the evaluation metrics.';
+    if (improvement != null) {
+      $('#performance-note').textContent += improvement >= 0
+        ? ` Model MAE is ${percent(improvement)} lower on the same orders.`
+        : ` Model MAE is ${percent(Math.abs(improvement))} higher on the same orders.`;
+    }
+    $('#risk-share').textContent = percent(dashboard.late_rate);
+    $('.risk-ring').style.setProperty('--pct', percent(dashboard.late_rate ?? 0));
+    $('#risk-count').textContent = fmt(dashboard.late_orders_with_promise, 0);
+    $('#risk-note').textContent = 'Late orders arrived after the promised calendar date.';
+    renderStates(dashboard.segments);
+    renderHoldout(dashboard.holdout_example);
+    historicalExample = info.example;
+    $('#prediction-output').hidden = true;
+    $('#sample-btn').disabled = false;
+    $('#predict-btn').disabled = !performance;
+    $('#scenario-btn').disabled = !performance;
+    $('#dataset-meta').textContent = `${fmt(info.rows, 0)} completed Olist orders`;
+    const period = sources.prepared.dataset;
+    if (period) $('#dataset-date-range').textContent = `${period.first_order_date} to ${period.last_order_date}`;
+    showStatus(true, `${fmt(info.rows, 0)} historical orders`);
+  } catch (error) {
+    showStatus(false, error.message);
+    $('#dataset-meta').textContent = error.message;
+    toast(error.message);
+  }
+}
+
+$('#sample-btn').addEventListener('click', loadHistoricalOrder);
+$('#prediction-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('#predict-btn');
+  button.disabled = true;
+  try {
+    const result = await post('/api/predict', {features: formValues()});
+    $('#pred-duration').textContent = hours(result.duration_hours);
+    $('#pred-eta').textContent = result.eta ? `Estimated receipt · ${new Date(result.eta).toLocaleString()}` : 'Duration estimate';
+    $('#pred-range').textContent = `${hours(result.lower_hours)} – ${hours(result.upper_hours)}`;
+    $('#pred-risk').textContent = result.delay_risk == null ? 'Promise required' : percent(result.delay_risk);
+    $('#pred-model').textContent = result.model;
+    $('#pred-coverage').textContent = percent(result.confidence.supplied_feature_fraction);
+    $('#pred-factors').replaceChildren(...result.factors.map(factor => {
+      const chip = document.createElement('span');
+      chip.className = 'factor-chip';
+      chip.textContent = `${factor.feature.replaceAll('_', ' ')} · ${hours(factor.difference_hours)}`;
+      return chip;
+    }));
+    $('#pred-warnings').textContent = result.warnings.join(' · ');
+    $('#prediction-output').hidden = false;
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#scenario-feature').addEventListener('change', updateScenarioField);
+function updateScenarioField() {
+  const input = $('#scenario-value');
+  const key = $('#scenario-feature').value;
+  input.min = key === 'item_count' ? '1' : '0';
+  input.max = key === 'order_hour' ? '23' : '';
+  input.step = ['order_hour', 'item_count'].includes(key) ? '1' : 'any';
+  input.value = '';
+}
+
+$('#scenario-btn').addEventListener('click', async () => {
+  const input = $('#scenario-value');
+  const form = $('#prediction-form');
+  if (!form.reportValidity() || !input.reportValidity()) return;
+  const features = formValues();
+  const key = $('#scenario-feature').value;
+  const value = input.valueAsNumber;
+  const changes = key === 'order_hour'
+    ? {order_time: `${features.order_time.slice(0, 11)}${String(value).padStart(2, '0')}${features.order_time.slice(13)}`}
+    : {[key]: key === 'total_weight_g' ? value * 1000 : value};
+  const button = $('#scenario-btn');
+  button.disabled = true;
+  try {
+    const {baseline, scenarios} = await post('/api/scenarios', {features, scenarios: [{changes}]});
+    $('#scenario-result').textContent = `Current estimate ${hours(baseline.duration_hours)} · What-if estimate ${hours(scenarios[0].duration_hours)}`;
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#train-btn').addEventListener('click', async () => {
+  const button = $('#train-btn');
+  button.disabled = true;
+  const status = $('#train-status');
+  try {
+    let job = await api('/api/train', {method: 'POST'});
+    status.hidden = false;
+    while (job.status === 'running') {
+      status.textContent = job.message;
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      job = await api('/api/training');
+    }
+    status.textContent = job.message;
+    if (job.status === 'complete') await init();
+    else toast(job.message);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+updateScenarioField();
 init();

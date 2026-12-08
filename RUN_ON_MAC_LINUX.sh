@@ -16,23 +16,15 @@ else
     exit 1
 fi
 
-if [ ! -d ".venv" ]; then
-    echo "[1/3] Creating virtual environment (.venv)..."
+if [ ! -x ".venv/bin/python" ]; then
+    echo "Creating the project environment..."
     $PY_CMD -m venv .venv
 fi
 
-source .venv/bin/activate
-echo "[2/3] Checking dependencies..."
-python -m pip install -r requirements.txt --quiet
+project_python=".venv/bin/python"
+if ! "$project_python" -c 'import pandas, numpy, pyarrow, sklearn, joblib, threadpoolctl, fastapi, uvicorn, python_multipart, lightgbm, xgboost' >/dev/null 2>&1; then
+    echo "Installing project dependencies..."
+    "$project_python" -m pip install -r requirements.txt
+fi
 
-echo "[3/3] Starting server on http://127.0.0.1:8000 ..."
-(
-    sleep 2
-    if command -v xdg-open >/dev/null 2>&1; then
-        xdg-open http://127.0.0.1:8000/judge
-    elif command -v open >/dev/null 2>&1; then
-        open http://127.0.0.1:8000/judge
-    fi
-) >/dev/null 2>&1 &
-
-python main.py --host 127.0.0.1 --port 8000
+exec "$project_python" main.py demo --open "$@"

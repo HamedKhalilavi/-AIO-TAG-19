@@ -10,9 +10,14 @@ import numpy as np
 import pandas as pd
 from threadpoolctl import threadpool_limits
 
-from core.data import FEATURES, NUMERIC_FEATURES, TARGET, haversine
+from core.data import FEATURES, NUMERIC_FEATURES, OLIST, TARGET, haversine, read_prepared_orders
 from core.model import (SOURCE_NAMES, TARGET_LABELS, data_signature, event_times,
                         load_report, predict_hours, prepare_features, train_models)
+
+OUTCOME_FIELDS = {
+    TARGET, "completed_at", "delay_hours", "is_late", "order_status", "review_score",
+    "order_delivered_customer_date", "order_delivered_carrier_date", "order_approved_at",
+}
 
 
 class ShippingService:
@@ -28,19 +33,15 @@ class ShippingService:
 
     @property
     def data(self):
+        self.signature()
         if self._data is None:
-            path = self.data_dir / "shipments.parquet"
-            if not path.exists():
-                raise FileNotFoundError("Prepared dataset missing. Run python main.py prepare first.")
-            self._data = pd.read_parquet(path, filters=[("task_type", "in", ["delivery", "shipping"])])
-            self._signature = data_signature(self.data_dir)
+            self._data = read_prepared_orders(self.data_dir)
         return self._data
 
     def source_data(self, source: str):
-        frame = self.data
-        if source not in frame["source_dataset"].unique():
-            raise ValueError("Unknown dataset source")
-        return frame.loc[frame["source_dataset"].eq(source)]
+        if source != OLIST["id"]:
+            raise ValueError("Olist is the competition dataset.")
+        return self.data
 
     def report(self):
         report, run = load_report(self.output_dir)
@@ -62,8 +63,10 @@ class ShippingService:
         return self._signature
 
     def bundle(self, source: str):
+        if source != OLIST["id"]:
+            raise ValueError("Olist is the competition dataset.")
         report, run = self.report()
-        if not report or source not in report["sources"]:
+        if not report:
             raise ValueError("No current model for this dataset. Train models from Model Performance.")
         key = (report["run_id"], source)
         if key not in self._bundles:
@@ -73,26 +76,29 @@ class ShippingService:
     def catalog(self):
         self.signature()
         report, _ = self.report()
-        results = []
-        for source, group in self.data.groupby("source_dataset"):
-            if not group["split"].eq("train").any():
-                continue
-            train = group[group["split"].eq("train")]
-            fields = {}
-            for col in ["origin_city", "destination_city", "shipping_mode", "product_category", "region_id"]:
-                fields[col] = train[col].dropna().value_counts().head(500).index.astype(str).tolist()
-            reference = train.sort_values("shipment_id").iloc[len(train) // 2]
-            example = {c: (float(reference[c]) if c in NUMERIC_FEATURES else str(reference[c])) for c in FEATURES if pd.notna(reference[c])}
-            results.append({"id": source, "name": SOURCE_NAMES.get(source, source),
-                            "target_label": TARGET_LABELS.get(source, source), "rows": len(group),
-                            "trained": bool(report and source in report["sources"]), "options": fields,
-                            "available_features": [c for c in FEATURES if train[c].notna().any()], "example": example})
-        results.sort(key=lambda r: (r["id"] != "olist", r["id"]))
-        return {"sources": results, "ready": bool(report), "job": self.job,
-                "total_delivery_rows": len(self.data), "trained_at": report["trained_at"] if report else None}
+        group = self.data
+        source = OLIST["id"]
+        train = group.loc[group["split"].eq("train")]
+        fields = {}
+        for col in ("origin_city", "destination_city"):
+            fields[col] = train[col].dropna().value_counts().head(500).index.astype(str).tolist()
+        visible = train[train["origin_city"].isin(fields["origin_city"])
+                        & train["destination_city"].isin(fields["destination_city"])]
+        candidates = visible if not visible.empty else train
+        reference = candidates.sort_values("started_at").iloc[len(candidates) // 2]
+        example = {c: (float(reference[c]) if c in NUMERIC_FEATURES else str(reference[c]))
+                   for c in FEATURES if pd.notna(reference[c])}
+        example["order_time"] = str(reference["started_at"]).replace(" ", "T")
+        info = {"id": source, "name": SOURCE_NAMES[source], "target_label": TARGET_LABELS[source],
+                "rows": len(group), "trained": bool(report), "options": fields,
+                "available_features": [c for c in FEATURES if train[c].notna().any()], "example": example}
+        return {"sources": [info], "ready": bool(report), "job": self.job,
+                "total_delivery_rows": len(group), "trained_at": report["trained_at"] if report else None}
 
-    def prediction_inputs(self, source: str, records: list[dict]) -> tuple[pd.DataFrame, list[list[str]]]:
-        bundle, _ = self.bundle(source)
+    def prediction_inputs(self, source: str, records: list[dict], *, bundle: dict | None = None
+                          ) -> tuple[pd.DataFrame, list[list[str]]]:
+        if bundle is None:
+            bundle, _ = self.bundle(source)
         context_key = (bundle["run_id"], source)
         if context_key not in self._contexts:
             train = self.source_data(source)
@@ -106,14 +112,13 @@ class ShippingService:
                     name = f"{prefix}_{suffix}"
                     city_features[name] = grouped[name].median() if name in NUMERIC_FEATURES else grouped[name].first()
                 cities[prefix] = city_features.to_dict("index")
-            schedules = train.dropna(subset=["shipping_mode"]).groupby("shipping_mode")["scheduled_duration_hours"].median().to_dict()
-            self._contexts[context_key] = {"cities": cities, "schedules": schedules}
+            self._contexts[context_key] = cities
         context = self._contexts[context_key]
         rows, missing = [], []
         for record in records:
             if any(isinstance(v, (dict, list, tuple)) for v in record.values()):
                 raise ValueError("Order fields must be individual text or numeric values")
-            prohibited = {"duration_hours", "completed_at", "delay_hours", "is_late", "order_status", "review_score"} & set(record)
+            prohibited = OUTCOME_FIELDS & record.keys()
             if prohibited:
                 raise ValueError("Outcome columns cannot be prediction inputs: " + ", ".join(sorted(prohibited)))
             values = {c: v for c, v in record.items() if c in FEATURES and v is not None and not (isinstance(v, float) and np.isnan(v)) and str(v).strip() != ""}
@@ -125,7 +130,7 @@ class ShippingService:
                         raise ValueError(f"{col} must be numeric") from None
                     if not np.isfinite(values[col]):
                         raise ValueError(f"{col} must be finite")
-                    if col not in {"origin_latitude", "origin_longitude", "destination_latitude", "destination_longitude", "destination_x", "destination_y"} and values[col] < 0:
+                    if col not in {"origin_latitude", "origin_longitude", "destination_latitude", "destination_longitude"} and values[col] < 0:
                         raise ValueError(f"{col} cannot be negative")
                     if col.endswith("_latitude") and not -90 <= values[col] <= 90:
                         raise ValueError(f"{col} must be between -90 and 90")
@@ -140,12 +145,11 @@ class ShippingService:
                 if pd.isna(parsed):
                     raise ValueError("Order time is not a valid date")
                 values.update(order_month=parsed.month, order_hour=parsed.hour)
-                if source != "lade":
-                    values.update(order_day_of_week=parsed.dayofweek, order_is_weekend=float(parsed.dayofweek >= 5))
+                values.update(order_day_of_week=parsed.dayofweek, order_is_weekend=float(parsed.dayofweek >= 5))
             for prefix in ("origin", "destination"):
                 city = values.get(f"{prefix}_city")
                 if city:
-                    city_values = context["cities"][prefix].get(str(city).casefold())
+                    city_values = context[prefix].get(str(city).casefold())
                     if city_values:
                         values[f"{prefix}_city"] = city_values["canonical_name"]
                         for suffix in ("state", "country", "latitude", "longitude"):
@@ -155,11 +159,6 @@ class ShippingService:
                             known = city_values.get(col)
                             if pd.notna(known):
                                 values[col] = float(known) if col in NUMERIC_FEATURES else str(known)
-            # Shipping plans in DataCo are determined by the selected service.
-            if source == "dataco" and values.get("shipping_mode") and "scheduled_duration_hours" not in values:
-                planned = context["schedules"].get(values["shipping_mode"])
-                if planned is not None and pd.notna(planned):
-                    values["scheduled_duration_hours"] = float(planned)
             coords = [f"{prefix}_{axis}" for prefix in ("origin", "destination") for axis in ("latitude", "longitude")]
             if "distance_km" not in values and all(c in values for c in coords):
                 distance = haversine(*(pd.Series([values[c]], dtype=float) for c in coords)).iloc[0]
@@ -177,7 +176,7 @@ class ShippingService:
 
     def predict(self, source: str, record: dict, *, explain: bool = True):
         bundle, result = self.bundle(source)
-        frame, missing = self.prediction_inputs(source, [record])
+        frame, missing = self.prediction_inputs(source, [record], bundle=bundle)
         prediction = float(predict_hours(bundle["estimator"], frame)[0])
         effects = []
         for item in (bundle["importance"][:6] if explain else []):
@@ -190,7 +189,8 @@ class ShippingService:
             effects.append({"feature": col, "difference_hours": delta})
         effects.sort(key=lambda r: abs(r["difference_hours"]), reverse=True)
         scheduled = record.get("scheduled_duration_hours")
-        forecast_delay = prediction - float(scheduled) if scheduled not in (None, "") else None
+        has_promise = scheduled is not None and pd.notna(scheduled) and str(scheduled).strip() != ""
+        forecast_delay = prediction - float(scheduled) if has_promise else None
         warnings = []
         for prefix in (("origin", "destination") if explain else ()):
             city = record.get(f"{prefix}_city")
@@ -200,7 +200,7 @@ class ShippingService:
                 if str(city).casefold() not in set(known):
                     warnings.append(f"Unseen {prefix} city; the model uses its unknown-category fallback.")
         order_time = record.get("order_time") or record.get("started_at")
-        if order_time and source != "lade" and explain:
+        if order_time and explain:
             last = event_times(self.source_data(source), "started_at").max()
             date = pd.to_datetime(order_time)
             if date.tzinfo:
@@ -214,7 +214,8 @@ class ShippingService:
                 "model": result["model_name"], "target_label": result["target_label"],
                 "predicted_delay_hours": forecast_delay, "warnings": warnings, "source": source,
                 "eta": (pd.to_datetime(order_time) + pd.to_timedelta(prediction, unit="h")).isoformat() if order_time else None,
-                "delay_risk": self.delay_risk(bundle, frame), "risk_metrics": result.get("risk_metrics"),
+                "delay_risk": self.delay_risk(bundle, frame) if has_promise else None,
+                "risk_metrics": result.get("risk_metrics"),
                 "confidence": {"method": "Temporal validation absolute-error band", "nominal_coverage": 0.9,
                                "measured_test_coverage": result["test_band_coverage"],
                                "supplied_feature_fraction": 1 - len(missing[0]) / len(bundle["columns"])}}
@@ -229,18 +230,24 @@ class ShippingService:
     def batch_predict(self, source: str, frame: pd.DataFrame):
         if frame.empty or len(frame) > 5000:
             raise ValueError("Upload between 1 and 5,000 orders")
-        if not (set(frame) & (set(FEATURES) - {"source_dataset", "task_type", "target_definition"})):
+        inputs_allowed = (set(FEATURES) - {"source_dataset", "task_type", "target_definition"}) | {"order_time", "started_at"}
+        if not (set(frame) & inputs_allowed):
             raise ValueError("CSV must contain order features. Download the template first.")
         bundle, _ = self.bundle(source)
-        inputs, missing = self.prediction_inputs(source, frame.astype(object).where(frame.notna(), None).to_dict("records"))
+        records = frame.astype(object).where(frame.notna(), None).to_dict("records")
+        inputs, missing = self.prediction_inputs(source, records, bundle=bundle)
         result = frame.copy()
         result["predicted_duration_hours"] = predict_hours(bundle["estimator"], inputs)
         result["error_band_lower_hours"] = (result["predicted_duration_hours"] - bundle["error_band_hours"]).clip(lower=0)
         result["error_band_upper_hours"] = result["predicted_duration_hours"] + bundle["error_band_hours"]
         result["missing_feature_count"] = [len(m) for m in missing]
         if bundle.get("risk_estimator") is not None:
-            with threadpool_limits(limits=6):
-                result["delay_risk_probability"] = bundle["risk_estimator"].predict_proba(inputs)[:, 1]
+            promise = frame.get("scheduled_duration_hours", pd.Series(index=frame.index, dtype=float))
+            has_promise = pd.to_numeric(promise, errors="coerce").notna()
+            result["delay_risk_probability"] = np.nan
+            if has_promise.any():
+                with threadpool_limits(limits=6):
+                    result.loc[has_promise, "delay_risk_probability"] = bundle["risk_estimator"].predict_proba(inputs.loc[has_promise])[:, 1]
         return result
 
     def scenarios(self, source: str, features: dict, scenarios: list[dict]):
@@ -250,7 +257,7 @@ class ShippingService:
         results = []
         for scenario in scenarios:
             changes = scenario.get("changes", {})
-            if not changes or set(changes) - set(FEATURES + ["order_time"]):
+            if not isinstance(changes, dict) or not changes or set(changes) - set(FEATURES + ["order_time"]):
                 raise ValueError("Scenarios must change recognized order features")
             if set(changes) & {"source_dataset", "task_type", "target_definition"}:
                 raise ValueError("A scenario cannot change the duration definition")
@@ -262,30 +269,13 @@ class ShippingService:
         return {"baseline": baseline, "scenarios": results,
                 "note": "Model sensitivity, not evidence of a causal effect. Other order details are held fixed."}
 
-    def recommend(self, source: str, features: dict):
-        train = self.source_data(source)
-        train = train[train["split"].eq("train")]
-        modes = train["shipping_mode"].dropna().unique()
-        if len(modes) < 2:
-            return {"available": False, "options": [], "note": "This dataset does not record alternative shipping methods. Select DataCo to compare observed shipping services."}
-        results = []
-        for mode in modes:
-            plan = train.loc[train["shipping_mode"].eq(mode), "scheduled_duration_hours"].dropna()
-            payload = {**features, "shipping_mode": str(mode)}
-            if len(plan):
-                payload["scheduled_duration_hours"] = float(plan.median())
-            result = self.predict(source, payload, explain=False)
-            results.append({"method": str(mode), "duration_hours": result["duration_hours"],
-                            "delay_risk": result["delay_risk"], "scheduled_hours": payload.get("scheduled_duration_hours")})
-        results.sort(key=lambda r: (r["duration_hours"], r["delay_risk"] or 0))
-        return {"available": True, "recommended": results[0]["method"], "options": results,
-                "note": "Ranked by predicted duration using each service's historical promise. Costs are unavailable. These comparisons are associations, not guaranteed effects of changing service."}
+    def recommend(self, source: str):
+        self.source_data(source)
+        return {"available": False, "options": [], "note": "The published Olist data has no carrier or service tier fields."}
 
     def intelligence(self, source: str):
         group = self.source_data(source)
-        bundle, score = self.bundle(source)
-        _, run = self.report()
-        predictions = pd.read_parquet(run / f"{source}_predictions.parquet")
+        predictions, score = self.held_out_predictions(source)
         predictions["residual_hours"] = predictions["predicted_hours"] - predictions[TARGET]
         points = predictions.sample(min(180, len(predictions)), random_state=12)
         top = predictions.nlargest(8, "absolute_error_hours")
@@ -305,84 +295,40 @@ class ShippingService:
                     cells.append({"lat": float(lat), "lon": float(lon), "orders": len(g),
                                   "late_rate": float(g["is_late"].mean()), "mean_hours": float(g[TARGET].mean())})
         heatmap = {"available": bool(cells), "cells": cells, "binned_degrees": 2,
-                   "note": "Observed late share within 2° geographic bins (at least 20 orders)." if cells else
-                           "Delay mapping needs both a delivery promise and valid geographic coordinates. Only Olist currently has both; anonymized coordinates are not plotted as real locations."}
-        methods = []
-        for mode, g in group.dropna(subset=["shipping_mode"]).groupby("shipping_mode"):
-            late = g["is_late"].dropna()
-            methods.append({"name": str(mode), "orders": len(g), "mean_hours": float(g[TARGET].mean()),
-                            "late_rate": float(late.mean()) if len(late) else None})
-        return {"residuals": residuals, "heatmap": heatmap, "shipping_services": methods,
-                "carriers": self.carriers(source, predictions), "risk_metrics": score.get("risk_metrics")}
+                   "note": "Observed late share within 2° geographic bins (at least 20 Olist orders)."}
+        return {"residuals": residuals, "heatmap": heatmap, "risk_metrics": score.get("risk_metrics")}
 
-    def carriers(self, source: str, predictions: pd.DataFrame | None = None):
-        path = self.data_dir.parent / "Enrichment" / "carrier_mapping.csv"
-        if not path.exists():
-            return {"available": False, "rows": [], "note": "Carrier names are not present in the supplied datasets. Import a carrier mapping to compare real companies."}
-        mapping = pd.read_csv(path, dtype="string")
-        mapping = mapping[mapping["source_dataset"].eq(source)]
-        orders = self.source_data(source).copy()
-        orders["order_id"] = orders["order_id"].astype("string")
-        joined = orders.merge(mapping, on=["source_dataset", "order_id"], how="inner", validate="one_to_one")
-        if predictions is not None:
-            joined = joined.merge(predictions[["shipment_id", "absolute_error_hours"]], on="shipment_id", how="left", validate="one_to_one")
-        rows = []
-        for name, g in joined.groupby("carrier_name"):
-            late = g["is_late"].dropna()
-            errors = g["absolute_error_hours"].dropna() if "absolute_error_hours" in g else pd.Series(dtype=float)
-            rows.append({"name": str(name), "orders": len(g), "mean_hours": float(g[TARGET].mean()),
-                         "late_rate": float(late.mean()) if len(late) else None,
-                         "test_mae_hours": float(errors.mean()) if len(errors) else None, "test_rows": len(errors)})
-        return {"available": bool(rows), "rows": rows, "note": "Companies matched to observed orders. Different route and shipment mixes can affect comparisons."}
-
-    def import_carriers(self, frame: pd.DataFrame):
-        required = ["source_dataset", "order_id", "carrier_name"]
-        if not set(required) <= set(frame):
-            raise ValueError("Carrier CSV requires source_dataset, order_id, carrier_name")
-        frame = frame[required].astype("string").apply(lambda col: col.str.strip())
-        if frame.empty or len(frame) > 100000 or frame.isna().any().any() or frame.eq("").any().any():
-            raise ValueError("Supply 1–100,000 complete carrier mappings")
-        if frame.duplicated(["source_dataset", "order_id"]).any():
-            raise ValueError("Each source/order pair must have exactly one carrier")
-        if frame["carrier_name"].str.len().gt(100).any():
-            raise ValueError("Carrier names must be under 100 characters")
-        known = self.data[["source_dataset", "order_id"]].astype("string")
-        verified = frame.merge(known, on=["source_dataset", "order_id"], how="inner", validate="one_to_one")
-        if len(verified) != len(frame):
-            raise ValueError(f"{len(frame) - len(verified)} source/order IDs were not found in the delivery dataset")
-        path = self.data_dir.parent / "Enrichment" / "carrier_mapping.csv"
-        with self.lock:
-            if path.exists():
-                previous = pd.read_csv(path, dtype="string")
-                frame = pd.concat([previous, frame]).drop_duplicates(["source_dataset", "order_id"], keep="last")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temp = path.with_suffix(".tmp")
-            frame.to_csv(temp, index=False)
-            temp.replace(path)
-        return {"matched_rows": len(verified), "stored_rows": len(frame)}
+    def held_out_predictions(self, source: str) -> tuple[pd.DataFrame, dict]:
+        if source != OLIST["id"]:
+            raise ValueError("Olist is the competition dataset.")
+        report, run = self.report()
+        if report is None:
+            raise FileNotFoundError("Train the Olist model to generate held-out predictions.")
+        return pd.read_parquet(run / f"{source}_predictions.parquet"), report["sources"][source]
 
     def dashboard(self, source: str):
+        group = self.source_data(source)
         report, run = self.report()
         key = (source, report["run_id"] if report else None)
         if key in self._dashboards:
             return self._dashboards[key]
-        group = self.source_data(source)
         score = report["sources"].get(source) if report else None
         observed = group[TARGET]
         delays = group["is_late"].dropna()
         delay_rate = float(delays.mean()) if len(delays) else None
         groups = []
-        compare = "destination_state" if source == "olist" else "shipping_mode" if source == "dataco" else "destination_city"
+        compare = "destination_state"
         for name, subset in group.dropna(subset=[compare]).groupby(compare):
             late = subset["is_late"].dropna()
             if len(subset) >= 30:
                 groups.append({"name": str(name), "orders": len(subset), "avg_hours": float(subset[TARGET].mean()),
-                               "late_rate": float(late.mean()) if len(late) else None})
+                               "late_rate": float(late.mean()) if len(late) else None, "orders_with_promise": len(late)})
         groups.sort(key=lambda r: r["avg_hours"], reverse=True)
         result = {"source": source, "name": SOURCE_NAMES.get(source, source), "target_label": TARGET_LABELS.get(source, source),
                   "orders": len(group), "mean_hours": float(observed.mean()), "median_hours": float(observed.median()),
                   "late_rate": delay_rate, "late_orders_with_promise": len(delays), "segments": groups[:6], "segment_by": compare,
-                  "performance": score, "trend": [], "scatter": [], "error_distribution": [],
+                  "destination_states": sorted(groups, key=lambda row: row["orders"], reverse=True),
+                  "performance": score, "holdout_example": None, "trend": [], "scatter": [], "error_distribution": [],
                   "trained_at": report["trained_at"] if report else None,
                   "limitations": ["Associations describe observed data and model behavior, not causes.",
                                   "Weather and traffic are not recorded and are not used as predictors.",
@@ -390,6 +336,14 @@ class ShippingService:
         if score:
             predictions = pd.read_parquet(run / f"{source}_predictions.parquet")
             context = group.set_index("shipment_id")
+            example = predictions.sort_values(["started_at", "shipment_id"]).iloc[len(predictions) // 2]
+            order = context.loc[example["shipment_id"]]
+            result["holdout_example"] = {
+                "order_id": str(example["order_id"]), "started_at": str(order["started_at"]),
+                "completed_at": str(order["completed_at"]), "actual_hours": float(example[TARGET]),
+                "predicted_hours": float(example["predicted_hours"]),
+                "absolute_error_hours": float(example["absolute_error_hours"]),
+            }
             predictions["month"] = predictions["shipment_id"].map(context["order_month"]).astype(int)
             for month, subset in predictions.groupby("month", sort=True):
                 result["trend"].append({"month": int(month), "actual": float(subset[TARGET].mean()),
@@ -402,6 +356,7 @@ class ShippingService:
         return result
 
     def start_training(self):
+        self.data
         with self.lock:
             if self.job["status"] == "running":
                 raise ValueError("A training run is already in progress")

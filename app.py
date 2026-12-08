@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.data import OLIST
 from core.service import ShippingService
 
 ROOT = Path(__file__).resolve().parent
@@ -43,7 +44,11 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
 
     @api.get("/api/health")
     def health():
-        return {"status": "ok", "dataset_available": (data_dir / "shipments.parquet").exists()}
+        try:
+            service.data
+        except FileNotFoundError:
+            return {"status": "ok", "dataset_available": False}
+        return {"status": "ok", "dataset_available": True}
 
     @api.get("/api/catalog")
     def catalog():
@@ -67,25 +72,7 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
 
     @api.post("/api/recommend")
     def recommend(payload: PredictionRequest):
-        return service.recommend(payload.source, payload.features)
-
-    @api.post("/api/carriers")
-    async def import_carriers(request: Request, file: UploadFile = File(...)):
-        origin = request.headers.get("origin")
-        if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
-            raise HTTPException(403, "Import carrier mappings from this dashboard")
-        payload = await file.read(10 * 1024 * 1024 + 1)
-        if len(payload) > 10 * 1024 * 1024:
-            raise HTTPException(413, "Carrier CSV must be under 10 MB")
-        try:
-            frame = pd.read_csv(io.BytesIO(payload), encoding="utf-8-sig", dtype="string")
-        except (ValueError, UnicodeError):
-            raise HTTPException(400, "Could not read the carrier mapping CSV") from None
-        return service.import_carriers(frame)
-
-    @api.get("/api/carriers/template")
-    def carrier_template():
-        return csv_response(pd.DataFrame(columns=["source_dataset", "order_id", "carrier_name"]), "carrier_mapping_template.csv")
+        return service.recommend(payload.source)
 
     @api.get("/api/training")
     def training_status():
@@ -123,16 +110,15 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
     @api.get("/api/template")
     def template(source: str = "olist"):
         bundle, _ = service.bundle(source)
-        # Only pre-outcome attributes; users can supply their own order IDs.
-        row = {"order_id": "NEW-001", "order_time": "2026-11-25T09:00:00"}
-        row.update({c: v for c, v in bundle["defaults"].items() if c not in {"source_dataset", "task_type", "target_definition"}})
-        return csv_response(pd.DataFrame([row]), f"{source}_order_template.csv")
+        calendar = {"order_month", "order_hour", "order_day_of_week", "order_is_weekend"}
+        features = [c for c in bundle["columns"] if c not in calendar]
+        columns = ["order_id", "order_time", *features]
+        return csv_response(pd.DataFrame(columns=columns), f"{source}_order_template.csv")
 
     @api.get("/api/export/predictions")
     def export_predictions(source: str = "olist"):
-        service.bundle(source)
-        _, run = service.report()
-        return csv_response(pd.read_parquet(run / f"{source}_predictions.parquet"), f"{source}_holdout_predictions.csv")
+        predictions, _ = service.held_out_predictions(source)
+        return csv_response(predictions, f"{source}_holdout_predictions.csv")
 
     @api.get("/api/export/report")
     def export_report():
@@ -145,9 +131,10 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
     @api.get("/api/sources")
     def sources():
         report_path = data_dir / "data_report.json"
-        external = ROOT / "resources" / "external_sources.json"
-        return {"prepared": json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {},
-                "external": json.loads(external.read_text(encoding="utf-8")) if external.exists() else []}
+        prepared = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {}
+        if prepared.get("dataset", {}).get("id") != OLIST["id"]:
+            prepared = {}
+        return {"dataset": OLIST, "prepared": prepared}
 
     api.mount("/static", StaticFiles(directory=ROOT / "ui"), name="static")
 

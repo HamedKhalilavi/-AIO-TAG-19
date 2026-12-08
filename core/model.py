@@ -41,11 +41,11 @@ try:
 except ImportError:
     HAS_XGBOOST = False
 
-from core.data import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES, TARGET, read_table
+from core.data import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES, OLIST, TARGET, read_prepared_orders, read_table
 
 LOG = logging.getLogger(__name__)
-SOURCE_NAMES = {"olist": "Olist · E-commerce delivery", "dataco": "DataCo · Shipping operations", "lade": "LaDe · Last-mile delivery"}
-TARGET_LABELS = {"olist": "Order placed → customer delivery", "dataco": "Reported shipping duration", "lade": "Courier acceptance → delivery"}
+SOURCE_NAMES = {OLIST["id"]: OLIST["name"]}
+TARGET_LABELS = {OLIST["id"]: "Order placed → customer delivery"}
 MODEL_NAMES = {
     "hist_gradient_boosting": "Hist Gradient Boosting",
     "lightgbm": "LightGBM",
@@ -84,6 +84,7 @@ def prepare_features(frame: pd.DataFrame, columns: list[str] | None = None) -> p
 
 def load_xy(data_dir: str | Path, target: str | None = None):
     data_dir = Path(data_dir)
+    read_prepared_orders(data_dir, columns=[])
     target = target or TARGET
     pairs = []
     for split in ("train", "test"):
@@ -122,10 +123,7 @@ def calculate_metrics(actual, predicted) -> dict:
 
 
 def event_times(frame: pd.DataFrame, column: str) -> pd.Series:
-    values = frame[column].astype("string").copy()
-    missing_year = ~frame["timestamp_year_known"].fillna(False).astype(bool)
-    values.loc[missing_year] = "2000-" + values.loc[missing_year]
-    return pd.to_datetime(values, format="mixed", errors="coerce")
+    return pd.to_datetime(frame[column], format="mixed", errors="coerce")
 
 
 def temporal_validation(frame: pd.DataFrame, fraction: float = 0.2):
@@ -244,8 +242,7 @@ def train_models(data_dir: Path, output_dir: Path, *, max_rows: int = 100000,
                  progress: Callable[[str], None] = LOG.info) -> dict:
     data_dir, output_dir = Path(data_dir), Path(output_dir)
     signature = data_signature(data_dir)
-    frame = pd.read_parquet(data_dir / "shipments.parquet")
-    frame = frame.loc[frame["task_type"].isin(["delivery", "shipping"])].copy()
+    frame = read_prepared_orders(data_dir)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     run_dir = output_dir / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -355,4 +352,7 @@ def load_report(output_dir: Path) -> tuple[dict | None, Path | None]:
     if not run_id.replace("T", "").replace("Z", "").isdigit():
         raise ValueError("Invalid saved model run identifier")
     run_dir = Path(output_dir) / "runs" / run_id
-    return json.loads((run_dir / "report.json").read_text(encoding="utf-8")), run_dir
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    if set(report["sources"]) != {OLIST["id"]}:
+        return None, None
+    return report, run_dir

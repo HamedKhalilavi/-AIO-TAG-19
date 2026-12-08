@@ -46,75 +46,44 @@ The solution should also provide meaningful insights into factors associated wit
 
 ---
 
+## Competition dataset
+
+The project uses the Brazilian E-Commerce Public Dataset by Olist. The publisher describes the release as anonymized commercial orders placed in Brazil from 2016 to 2018 and distributes it under CC BY-NC-SA 4.0. [Official Olist release](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce)
+
+The full release produces 96,470 completed orders with valid purchase and customer receipt timestamps. Delivery duration is the elapsed time between those two events. An order is late if it arrives after the promised calendar date. Geographic distance is calculated between ZIP-code locations.
+
+Preparation checks the SHA-256 of every source table used. The prepared data report includes file hashes, the order date range, and temporal split counts. [Data provenance](http://127.0.0.1:8000/api/sources)
+
 ## Run the application
 
-Requires Python 3.10 or newer. You can run the application directly using the platform runner scripts:
+Use Python 3.10 or later. For a source checkout, extract the original Olist CSVs together into `DATA/RAW/Olist`. The competition archive already includes the CSVs used in the project, prepared data, and the selected model.
 
-- **Windows:** Double-click `RUN_ON_WINDOWS.bat`
-- **Linux / macOS:** Run `./RUN_ON_MAC_LINUX.sh`
+On Windows, run `RUN_ON_WINDOWS.bat`. On Linux or macOS, run `bash RUN_ON_MAC_LINUX.sh`. The launcher installs dependencies when needed, prepares data and trains the model when outputs are missing, then opens the judging dashboard. The initial dependency installation requires internet access. With dependencies installed, the demo runs locally without internet.
 
-Or launch manually via command line:
+Open the [competition dashboard](http://127.0.0.1:8000/judge) for the scorecard and ETA demonstration, or the [operations dashboard](http://127.0.0.1:8000) for state-level analytics, a delay heatmap, and batch predictions.
 
-```powershell
-python -m pip install -r requirements.txt
-python main.py prepare
-python main.py train
-python main.py
-```
+If you already installed the dependencies in your own Python environment, use `python main.py demo --open`. If another service is using port 8000, add `--port 8001` and use the same port for the verification script.
 
-Two complementary interfaces are available:
-- **Operations Dashboard:** [http://127.0.0.1:8000](http://127.0.0.1:8000) (full analytics, error distributions, geographic heatmap, carrier benchmarking, batch predictions)
-- **Competition Presentation View:** [http://127.0.0.1:8000/judge](http://127.0.0.1:8000/judge) (executive overview, live ETA inference, delay probability, what-if decision lab, and model scorecard)
+## Model and evaluation
 
-The data preparation step reads `DATA/RAW` and writes `DATA/Cleaned`. Skip preparation or training when their current outputs already exist. Models and datasets stay local and are ignored by Git. Training uses at most 100,000 records per source by default; `python main.py train --max-rows 0` fits all eligible training records.
-
-## Implemented capabilities
-
-- **ETA:** estimated duration and completion date for a new order, plus CSV batch prediction for up to 5,000 orders.
-- **Delay risk:** a separate gradient-boosting classifier, calibrated on temporal validation with a frozen base estimator. Reports held-out ROC AUC and Brier score. Available for Olist and DataCo, where a promise and lateness label exist.
-- **Prediction uncertainty:** a symmetric empirical band based on the 90th percentile of temporal-validation absolute errors, with measured test-period coverage. This is not a guaranteed confidence level for an individual new order.
-- **Carrier performance:** import a UTF-8 CSV with `source_dataset,order_id,carrier_name`. Real matched companies receive observed order counts, mean duration, late share, and test MAE where matched test orders exist. Names are absent from the original datasets; the dashboard does not invent them. Imports are saved locally in `DATA/Enrichment` and are used for analytics, not as new model features.
-- **Delay heatmap:** observed late share in 2° geographic bins with at least 20 orders. Olist contains both valid geographic coordinates and promised delivery times. Anonymous LaDe coordinates are never treated as latitude/longitude. The Brazil outline is from [Natural Earth](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_admin_0_countries.geojson).
-- **What-if:** compare dispatch hour, route distance, shipment weight, order size, or promised duration when recorded by the selected source. These show model sensitivity, not causal intervention effects.
-- **Shipping recommendations:** compare recorded DataCo shipping methods using the same order and each service's historical promised duration. Rank by estimated duration and display delay risk. Shipping cost is not available; the app does not claim cost optimization.
-- **Error analysis:** actual-vs-predicted and residual scatter plots, mean signed error, 90th percentile absolute error, underestimation rate, largest errors, and full CSV export.
-
-## Evaluation and data meaning
-
-Each source has its own model: Olist measures order placement to customer receipt, LaDe measures courier acceptance to delivery, and DataCo supplies reported shipping duration rather than verified customer receipt. Pickup-only data is retained during preparation but excluded from delivery training.
-
-Within each source, the latest historical period is held out for testing. A separate temporal validation period selects the regression model against a median baseline. Orders whose completion overlaps the next period are purged. Imputers and encoders are fitted on training data, never on the test period. Missing prediction inputs use saved training medians or typical values; approximate city coordinates may be derived from training records. More complete order inputs generally better match the evaluation conditions. LaDe has no year, so no invented year or weekday is used as a feature.
-
-Weather, traffic, carrier identity, and shipping costs are absent from the supplied model inputs. The UI exposes unavailable analyses explicitly. The three supplied AWS repositories are recorded in `resources/external_sources.json` as software/example references; they are not labeled delivery datasets and were not inserted into model training.
-
-## Additional commands
+- The final historical period contains 19,288 test orders. A separate temporal validation period selects the lowest-MAE candidate against a median baseline. Orders completed after a split begins are excluded from the preceding training partition.
+- Regression estimates order-to-receipt duration. Candidate models include Ridge, Hist Gradient Boosting, LightGBM, XGBoost, and optional Random Forest.
+- A separate delay-risk classifier is trained and calibrated before testing. The evaluation reports ROC AUC, Brier score, and the historical coverage of the empirical error band.
+- Predictions use order-time information. Missing inputs use training statistics, and city-based estimates use geographic information from training orders. Historical analytics display recorded deliveries. The what-if panel evaluates user-entered changes through the trained model.
+- Olist supplies order freight charges and destination geography. Carrier identity, service tiers, weather, and traffic are unavailable.
+- The batch CSV template contains headers. Fill it with order details to estimate up to 5,000 orders. Uploads are processed in memory.
+- Order-level late-delivery risk is available when the request includes a promised duration.
 
 ```powershell
 python main.py evaluate
-python main.py predict --source olist --input orders.csv --predictions predictions.csv
-python main.py prepare --config DATA/RAW/dataset_config.example.json
-```
-
-Adjust the example mapping before using it for a new dataset. File mappings declare the source, target definition, column names, and duration unit. Unknown layouts are listed in `DATA/Cleaned/data_report.json` instead of silently being used with guessed targets.
-
-The local API reference is at [/docs](http://127.0.0.1:8000/docs). Model runs are versioned under `models/runs`; an atomic `models/current.json` pointer selects the active run. The dashboard can retrain models in the background and continues serving the previous completed run until a new run succeeds. Batch order files are processed in memory and are not used to retrain models.
-
-## Algorithms and Model Selection
-
-The training pipeline uses temporal validation (held-out historical period) to compare candidate algorithms against a median baseline before selecting the champion regressor:
-
-- **LightGBM (`lightgbm`):** Gradient-boosted decision trees optimizing L1 loss (MAE) directly, with high efficiency on tabular logistics features.
-- **XGBoost (`xgboost`):** Regularized tree boosting with absolute error objective and L1/L2 leaf penalty terms.
-- **Hist Gradient Boosting (`hist_gradient_boosting`):** Fast histogram-binned tree regressor with native handling for sparse/dense tabular inputs.
-- **Random Forest (`random_forest`):** Averaging ensemble with variance reduction across deep tree estimators.
-- **Ridge Regression (`ridge`):** L2-regularized linear baseline with scaled numeric features and frequency-filtered one-hot categorical encoding.
-
-Candidate algorithms can be customized when training via CLI:
-```bash
+python main.py predict --input orders.csv --predictions predictions.csv
 python main.py train --models lightgbm,xgboost,hist_gradient_boosting,ridge
+python verify_demo.py
 ```
 
-## Competition-facing Presentation Dashboard
+Successful training runs are stored under `models/runs`. The `models/current.json` pointer selects the active run. [Local API reference](http://127.0.0.1:8000/docs), [Brazil map source](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_admin_0_countries.geojson)
 
-A presentation-focused dashboard backed by the same live API is accessible at `/judge` (`http://127.0.0.1:8000/judge`). The page reads prepared datasets, model evaluation, real-time ETA predictions, delay-risk probabilities, what-if sensitivity comparisons, and shipping-service benchmarks directly from the application API. If prepared data or a trained model is missing, the dashboard cleanly displays the status and explains the setup requirements without displaying mock or fabricated metrics.
+The [submission brief](competition/SUBMISSION.md) contains the project summary, sources, AI assistance, and details the team needs to confirm for the official form. The [presentation PDF](competition/LOGIWISE-iWISE-Presentation.pdf) can also serve as a backup to the live demonstration.
+
+![Operations dashboard backed by the Olist dataset](Shipping%20Intelligence%20Dashboard.png)
 

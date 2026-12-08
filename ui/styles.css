@@ -19,3 +19,6 @@ dialog{border:1px solid #c5e5da;border-radius:18px;background:#fbfffd;color:var(
 @media(max-width:1000px){.intelligence-grid{grid-template-columns:1fr}.residual-panel{grid-column:auto}.intelligence-grid .panel-heading h2{white-space:normal}.scenario-results{justify-content:space-around}.heatmap-chart{height:300px}}
 @media(max-width:650px){.intelligence-grid{gap:12px}.intelligence-grid>.panel{padding:16px}.intelligence-grid .panel-heading h2{font-size:15px}.lab-title h2{font-size:21px}.lab-title p{font-size:10px}.lab-title>.tiny-pill{display:none}.scenario-controls{grid-template-columns:1fr}.scenario-controls>.primary-button{grid-column:auto}.scenario-results{padding:16px 13px;gap:8px}.scenario-results strong{font-size:22px}.residual-summary{grid-template-columns:1fr;gap:8px}.residual-summary>div{padding:10px 13px}.residual-summary strong{font-size:22px}.residual-layout{grid-template-columns:1fr;gap:20px}.heatmap-chart{height:245px}.heatmap-legend{font-size:7px}.carrier-actions .micro-copy{overflow-wrap:anywhere}.recommend-intro p{font-size:10px}.residual-chart{height:215px}}
 @media(max-height:800px){.sidebar-bottom{display:none}.brand{padding-bottom:20px}.sidebar nav{gap:3px}.nav-item{padding-top:11px;padding-bottom:11px}}
+
+.dataset-control>span{font-size:11px;font-weight:600;white-space:nowrap}
+#state-table{max-height:250px}

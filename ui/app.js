@@ -3,15 +3,13 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const state = {source: 'olist', unit: 'days', catalog: null, dashboard: null, intelligence: null, prediction: null, requestId: 0, polling: null,geo: null};
-const names = {distance_km:'Route distance', scheduled_duration_hours:'Promised duration', total_weight_g:'Shipment weight',
+const names = {distance_km:'Straight-line distance', scheduled_duration_hours:'Promised duration', total_weight_g:'Shipment weight',
   origin_city:'Origin city', origin_state:'Origin state', destination_city:'Destination city', destination_state:'Destination state',
   destination_country:'Destination country', origin_latitude:'Origin latitude', origin_longitude:'Origin longitude',
-  destination_latitude:'Destination latitude', destination_longitude:'Destination longitude', destination_x:'Destination location X',
-  destination_y:'Destination location Y', order_month:'Order month', order_hour:'Order hour', order_day_of_week:'Day of week',
+  destination_latitude:'Destination latitude', destination_longitude:'Destination longitude', order_month:'Order month', order_hour:'Order hour', order_day_of_week:'Day of week',
   order_is_weekend:'Weekend order', item_count:'Order size', product_count:'Product variety', seller_count:'Seller count',
   total_price:'Order value', total_freight:'Freight cost', max_volume_cm3:'Package volume', product_category:'Product category',
-  shipping_mode:'Shipping method', payment_type:'Payment type', customer_segment:'Customer segment', market:'Market',
-  region_id:'Delivery region', aoi_type:'Area type', coordinate_system:'Location format'};
+  coordinate_system:'Location format'};
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = (n, digits = 1) => n == null || !Number.isFinite(Number(n)) ? '—' : Number(n).toLocaleString('en-US',{maximumFractionDigits:digits, minimumFractionDigits:digits});
 const count = n => Number(n || 0).toLocaleString('en-US');
@@ -40,15 +38,12 @@ function download(blob, filename) {
   const url = URL.createObjectURL(blob), link = document.createElement('a');
   link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
-function sourceInfo() {return state.catalog.sources.find(s=>s.id===state.source);}
+function sourceInfo() {return state.catalog?.sources.find(s=>s.id===state.source);}
 
 async function init() {
   try {
     state.catalog = await api('/api/catalog');
-    if (!state.catalog.sources.length) throw new Error('No prepared delivery datasets found. Run python main.py prepare.');
-    if (!state.catalog.sources.some(s=>s.id===state.source)) state.source = state.catalog.sources[0].id;
-    $('#dataset-select').innerHTML=state.catalog.sources.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-    $('#dataset-select').value=state.source;
+    if (!sourceInfo()) throw new Error('Prepare the official Olist orders with python main.py prepare.');
     updateSystemStatus();
     await loadSource();
     if(state.catalog.job.status==='running') pollTraining();
@@ -66,7 +61,7 @@ async function loadSource() {
   $('#prediction-value').textContent='—';
   $('#prediction-hours').textContent='Preparing this dataset’s estimate…';
   $('#prediction-range').textContent='';$('#prediction-factors').innerHTML='';
-  $('#prediction-note').textContent='Loading the selected dataset and model.';
+  $('#prediction-note').textContent='Loading Olist orders and evaluation.';
   $('#risk-value').textContent='—';$('#confidence-value').textContent='—';$('#eta-value').textContent='';
   $('#predict-button').disabled=true;
   const info=sourceInfo();
@@ -74,7 +69,7 @@ async function loadSource() {
   configureForm(info);
   $('#export-predictions').href=`/api/export/predictions?source=${encodeURIComponent(state.source)}`;
   $('#download-template').href=`/api/template?source=${encodeURIComponent(state.source)}`;
-  $('#batch-status').textContent='Use the selected dataset’s template to get started.';
+  $('#batch-status').textContent='Download the template and add your order rows.';
   try {
     const result=await api(`/api/dashboard?source=${encodeURIComponent(state.source)}`);
     if(id!==state.requestId)return;
@@ -94,23 +89,13 @@ function configureForm(info) {
   const example=info.example;
   populate($('#origin'),info.options.origin_city,example.origin_city);
   populate($('#destination'),info.options.destination_city,example.destination_city);
-  populate($('#shipping'),info.options.shipping_mode,example.shipping_mode);
-  populate($('#region'),info.options.region_id||[],example.region_id);
-  $('#region-field').hidden=info.id!=='lade';$('#region').disabled=info.id!=='lade';
-  for(const axis of ['x','y']){
-    $(`#location-${axis}-field`).hidden=info.id!=='lade';
-    $(`#location-${axis}`).disabled=info.id!=='lade';
-    $(`#location-${axis}`).value=example[`destination_${axis}`]??'';
-  }
   for(const [field,feature] of [['weight','total_weight_g'],['distance','distance_km'],['scheduled','scheduled_duration_hours'],['items','item_count']]){
     const available=info.available_features.includes(feature);
     $(`#${field}-field`).hidden=!available;
     $(`#${field}`).disabled=!available;
-    $(`#${field}`).value=example[feature]!=null?Number(example[feature]/(field==='weight'?1000:1)).toFixed(field==='items'?0:2):'';
+    $(`#${field}`).value=example[feature]!=null?example[feature]/(field==='weight'?1000:1):'';
   }
-  const now=new Date();
-  const local=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,16);
-  $('#order-time').value=local;
+  $('#order-time').value=example.order_time ?? '';
   $('.advanced-fields').open=false;
   $('#form-error').hidden=true;
 }
@@ -146,12 +131,12 @@ function renderNoPrediction() {
 }
 function renderPrediction() {
   const p=state.prediction;if(!p)return;
-  $('#result-title').textContent=p.sample?'Example Order Estimate':'Predicted Delivery Time';
+  $('#result-title').textContent=p.sample?'Historical Order Estimate':'Predicted Delivery Time';
   $('#prediction-value').textContent=duration(p.duration_hours);
   $('#prediction-hours').textContent=state.unit==='days'?`≈ ${fmt(p.duration_hours,0)} hours`:`≈ ${fmt(p.duration_hours/24,2)} days`;
   $('#risk-value').textContent=p.delay_risk==null?'Not available':`${fmt(p.delay_risk*100)}%`;
   $('#risk-value').classList.toggle('elevated-risk',p.delay_risk!=null&&p.delay_risk>=.5);
-  $('#risk-value').title=p.delay_risk==null?'This dataset has no recorded promise for a late-delivery classifier.':'Calibrated probability of exceeding the source’s recorded promise.';
+  $('#risk-value').title=p.delay_risk==null?'Enter a promised duration to estimate late-delivery risk.':'Calibrated probability of missing the supplied promise.';
   $('#confidence-value').textContent=`${fmt(p.test_band_coverage*100)}%`;
   $('#confidence-value').title='Measured held-out coverage of the empirical validation error band, not a probability that this estimate is correct.';
   $('#eta-value').textContent=p.eta?`Estimated completion: ${new Date(p.eta).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})}`:'';
@@ -187,9 +172,21 @@ function renderDashboard() {
   $('#delay-donut').style.background=rate==null?'conic-gradient(#d6e9e1 0 100%)':`conic-gradient(#24a6b0 0 ${100-rate*100}%,#e5bb35 ${100-rate*100}% 100%)`;
   $('.donut-legend').hidden=rate==null;
   $('#delay-note').textContent=rate==null?'Delay cannot be measured without a promised delivery time.':`Among ${count(d.late_orders_with_promise)} orders with a recorded promise.`;
-  $('#segment-heading').textContent=d.segment_by==='shipping_mode'?'By Shipping Method':d.segment_by==='destination_city'?'By Destination':'By Destination State';
+  $('#segment-heading').textContent='By Destination State';
   const segments=d.segments.slice(0,5),max=Math.max(...segments.map(s=>s.avg_hours),1);
   $('#segment-list').innerHTML=segments.map(s=>`<div class="segment-row" title="${esc(count(s.orders))} historical orders${s.late_rate==null?'':` · ${fmt(s.late_rate*100)}% late`}"><div><span class="segment-label">${esc(title(s.name))}</span><strong>${esc(duration(s.avg_hours))}</strong></div><div class="segment-track"><span style="width:${s.avg_hours/max*100}%"></span></div></div>`).join('')||'<p class="micro-copy">No comparable groups.</p>';
+  $('#state-table').innerHTML = d.destination_states.length
+    ? simpleTable(['State', 'Orders', 'Average duration', 'Late share'], d.destination_states.map(row => [
+        esc(row.name), count(row.orders), esc(duration(row.avg_hours)), row.late_rate == null ? '—' : `${fmt(row.late_rate*100)}%`
+      ]))
+    : '<p class="micro-copy">No state has 30 completed orders.</p>';
+  const example = d.holdout_example;
+  $('#holdout-example').innerHTML = example
+    ? `<p class="micro-copy">Order <span class="order-id" title="${esc(example.order_id)}">${esc(example.order_id.slice(0,12))}</span> · Placed ${esc(example.started_at)} · Received ${esc(example.completed_at)}</p>` +
+      simpleTable(['Observed duration', 'Model estimate', 'Absolute error'], [[
+        esc(duration(example.actual_hours, 2)), esc(duration(example.predicted_hours, 2)), esc(duration(example.absolute_error_hours, 2))
+      ]])
+    : '<p class="micro-copy">Train the model to view a held-out order.</p>';
   drawScatter(d.scatter);
   const total=d.error_distribution.reduce((sum,r)=>sum+r.count,0);
   drawBars($('#error-chart'),d.error_distribution.map(r=>({label:r.label,value:r.count,display:`${fmt(r.count/(total||1)*100,0)}%`})), 'Train models to measure prediction error.');
@@ -231,8 +228,16 @@ function drawScatter(rows) {
 async function showAbout() {
   $('#about-dialog').showModal();$('#about-content').textContent='Loading data sources…';
   try{
-    const data=await api('/api/sources'),r=data.prepared;
-    $('#about-content').innerHTML=`<h3>Built for the full delivery journey</h3><p>Order data → feature engineering → regression → delivery-time prediction. Each source has its own model and target definition.</p><div class="source-entry"><strong>${count(r.rows)} unified records · ${count(r.duplicate_rows_removed)} duplicates removed</strong><p>Pickup-only records remain in the unified dataset but are excluded from delivery model training.</p></div><h3>Training datasets</h3>${state.catalog.sources.map(s=>`<div class="source-entry"><strong>${esc(s.name)} · ${count(s.rows)} records</strong><p>${esc(s.target_label)}</p></div>`).join('')}<h3>Evaluation & limitations</h3><p>Models are chosen using temporal validation. Both validation and the final test period exclude training orders whose delivery outcome was not yet known at the split. All encoders and imputers are fitted on training inputs.</p><p>Feature importance is measured by increased validation MAE after shuffling a feature. It shows association, not causation. Weather and traffic are not recorded. LaDe omits the year, so its evaluation orders dates by month and day and does not invent a weekday.</p><p>Prediction bands use the 90th percentile of absolute validation errors. Reported test coverage is measured separately and may be below 90%. DataCo's reported shipping duration is not verified time to customer receipt.</p><h3>Additional sources you provided</h3>${data.external.map(s=>`<div class="source-entry"><strong>${esc(s.name)} · ${esc(s.status)}</strong><p>${esc(s.reason)}</p><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">View source ↗</a></div>`).join('')}<p class="micro-copy">The application runs locally. Batch uploads are processed in memory and are not added to the training dataset.</p>`;
+    const {dataset, prepared} = await api('/api/sources');
+    const period = prepared.dataset
+      ? `${esc(prepared.dataset.first_order_date)} to ${esc(prepared.dataset.last_order_date)} · ${count(prepared.rows)} completed orders`
+      : 'Prepare the published Olist CSVs to view the date range and order count.';
+    $('#about-content').innerHTML = `<h3>${esc(dataset.name)}</h3><div class="source-entry">
+      <strong>${period}</strong><p>Anonymized commercial orders placed in Brazil. Duration is measured from purchase to recorded customer receipt.</p>
+      <a href="${esc(dataset.url)}" target="_blank" rel="noopener noreferrer">Official Olist release</a></div>
+      <h3>Evaluation</h3><p>Temporal validation selects the model. The latest orders form a separate test period, with overlapping outcomes excluded from training.</p>
+      <p>Olist promises a delivery date. An order counts as late when it arrives on a later calendar day. Distance is calculated between ZIP-code locations.</p>
+      <p>Batch uploads are processed in memory for inference.</p>`;
   }catch(error){$('#about-content').textContent=error.message;}
 }
 function showModel() {
@@ -294,15 +299,13 @@ function renderIntelligence(){
   $('#residual-table').innerHTML=simpleTable(['Order','Actual','Predicted','Error'],d.residuals.largest_errors.map(r=>[`<span class="order-id" title="${esc(r.order_id)}">${esc(r.order_id.slice(0,12))}</span>`,esc(duration(r.actual_hours)),esc(duration(r.predicted_hours)),`${r.residual_hours>=0?'+':'−'}${esc(duration(Math.abs(r.residual_hours)))}`]));
   drawResiduals(d.residuals.points);
   drawHeatmap(d.heatmap);
-  $('#carrier-note').textContent=d.carriers.note;
-  $('#carrier-table').innerHTML=d.carriers.available?simpleTable(['Carrier','Orders','Avg duration','Late','Test MAE'],d.carriers.rows.map(r=>[esc(r.name),count(r.orders),esc(duration(r.mean_hours)),r.late_rate==null?'n/a':`${fmt(r.late_rate*100)}%`,r.test_mae_hours==null?'n/a':esc(duration(r.test_mae_hours))])):'<div class="inline-empty">Company names are missing from the source data. Import a mapping of real carriers to enable company-level comparisons.</div>';
-  $('#service-table').innerHTML=d.shipping_services.length?`<h3 class="services-title">Recorded shipping services</h3>${simpleTable(['Service','Orders','Avg duration','Late'],d.shipping_services.map(r=>[esc(r.name),count(r.orders),esc(duration(r.mean_hours)),r.late_rate==null?'n/a':`${fmt(r.late_rate*100)}%`]))}`:'';
+
 }
 function drawHeatmap(heatmap){
   $('#heatmap-note').textContent=heatmap.note;
   $('.heatmap-legend').hidden=!heatmap.available;
   $('#heatmap-source').textContent=heatmap.available?'Brazil · Olist':'Data unavailable';
-  if(!heatmap.available){$('#heatmap-chart').innerHTML='<div class="chart-empty">Geographic delay data is not available for this source.<br>Select Olist to explore the delay heatmap.</div>';return;}
+  if(!heatmap.available){$('#heatmap-chart').innerHTML='<div class="chart-empty">There are too few Olist orders with both coordinates and a promised date.</div>';return;}
   const w=440,h=275,x=lon=>30+(lon+75)/42*370,y=lat=>15+(7-lat)/43*245;
   const shape=state.geo?.geometry;
   const polygons=shape?.type==='Polygon'?[shape.coordinates]:shape?.coordinates||[];
@@ -323,20 +326,19 @@ function drawResiduals(points){
   $('#residual-chart').innerHTML=chartSvg(content,w,h,'Signed residuals versus predicted delivery duration');
 }
 function configureScenarios(){
-  const features=sourceInfo().available_features,choices=[['order_hour','Dispatch hour']];
-  if(features.includes('distance_km'))choices.push(['distance_km','Route distance (km)']);
+  const features=sourceInfo().available_features,choices=[['order_hour','Order hour']];
+  if(features.includes('distance_km'))choices.push(['distance_km','Straight-line distance (km)']);
   if(features.includes('total_weight_g'))choices.push(['total_weight_g','Shipment weight (kg)']);
   if(features.includes('item_count'))choices.push(['item_count','Number of items']);
   if(features.includes('scheduled_duration_hours'))choices.push(['scheduled_duration_hours','Promised duration (hours)']);
   $('#scenario-feature').innerHTML=choices.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
   updateScenarioInput();
   $('#scenario-results').innerHTML='<p class="micro-copy">Uses the current order details in the prediction form above.</p>';
-  $('#recommend-results').innerHTML='';$('#recommend-note').textContent='Recommendations show predicted duration and delay risk. Shipping cost is not recorded.';
 }
 function updateScenarioInput(){
   const key=$('#scenario-feature').value,input=$('#scenario-value');
   input.min=key==='item_count'?'1':'0';input.max=key==='order_hour'?'23':key==='scheduled_duration_hours'?'24000':'100000';input.step=key==='order_hour'||key==='item_count'?'1':'0.1';
-  input.value=key==='order_hour'?'18':key==='distance_km'?'1500':key==='total_weight_g'?'5':key==='item_count'?'3':'72';
+  input.value='';
   $('#scenario-value-label').textContent=key==='order_hour'?'Alternative hour (0–23)':key==='total_weight_g'?'Alternative weight (kg)':'Alternative value';
 }
 async function compareScenario(){
@@ -354,35 +356,31 @@ async function compareScenario(){
     $('#scenario-results').innerHTML=`<div><span>Current order</span><strong>${esc(duration(base.duration_hours))}</strong><small>${base.delay_risk==null?'No risk label':`${fmt(base.delay_risk*100)}% delay risk`}</small></div><span class="scenario-arrow">→</span><div><span>What-if estimate</span><strong>${esc(duration(alt.duration_hours))}</strong><small>${alt.delay_risk==null?'No risk label':`${fmt(alt.delay_risk*100)}% delay risk`}</small></div><p class="scenario-delta">${alt.difference_hours>=0?'+':'−'}${esc(duration(Math.abs(alt.difference_hours),2))} estimated difference</p>`;
   }catch(error){toast(error.message);}finally{button.disabled=false;}
 }
-async function recommend(){
-  const id=state.requestId,button=$('#recommend-button');button.disabled=true;
-  try{
-    const data=await api('/api/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:state.source,features:formValues()})});
-    if(id!==state.requestId)return;
-    $('#recommend-note').textContent=data.note;
-    $('#recommend-results').innerHTML=data.available?simpleTable(['Method','Estimated duration','Delay risk'],data.options.map((r,i)=>[`${esc(r.method)} ${i===0?'<span class="recommend-badge">Fastest estimate</span>':''}`,esc(duration(r.duration_hours)),r.delay_risk==null?'n/a':`${fmt(r.delay_risk*100)}%`])):'<div class="inline-empty">Alternative shipping methods are not recorded for this source. Select DataCo to compare its four shipping services.</div>';
-  }catch(error){toast(error.message);}finally{button.disabled=false;}
-}
-async function importCarriers(file){
-  if(!file)return;const form=new FormData();form.append('file',file);$('#carrier-file').disabled=true;
-  try{const result=await api('/api/carriers',{method:'POST',body:form});toast(`Matched ${count(result.matched_rows)} carrier mappings.`);await loadIntelligence();}
-  catch(error){toast(error.message);}finally{$('#carrier-file').disabled=false;$('#carrier-file').value='';}
-}
 $('#scenario-feature').addEventListener('change',updateScenarioInput);
 $('#scenario-button').addEventListener('click',compareScenario);
-$('#recommend-button').addEventListener('click',recommend);
-$('#carrier-file').addEventListener('change',e=>importCarriers(e.target.files[0]));
-$('#dataset-select').addEventListener('change',()=>{state.source=$('#dataset-select').value;loadSource();});
-$$('[data-unit]').forEach(button=>button.addEventListener('click',()=>{state.unit=button.dataset.unit;$$('[data-unit]').forEach(b=>{b.classList.toggle('selected',b===button);b.setAttribute('aria-pressed',String(b===button));});renderDashboard();}));
-$('#prediction-form').addEventListener('submit',e=>{e.preventDefault();predict();});
-$('#shipping').addEventListener('change',()=>{$('#scheduled').value='';});
-for(const id of ['origin','destination'])$(`#${id}`).addEventListener('change',()=>{$('#distance').value='';if(state.source==='lade'){$('#location-x').value='';$('#location-y').value='';}});
-$('#sample-button').addEventListener('click',()=>{configureForm(sourceInfo());if(state.dashboard?.performance)predict(true);});
+for(const id of ['origin','destination']){
+  $(`#${id}`).addEventListener('change',()=>{$('#distance').value='';});
+}
 $('#about-button').addEventListener('click',showAbout);
 $('#model-details').addEventListener('click',showModel);
 $('#train-button').addEventListener('click',startTraining);
 $('#batch-file').addEventListener('change',e=>uploadBatch(e.target.files[0]));
 $('#download-estimate').addEventListener('click',()=>{if(state.prediction)download(new Blob([JSON.stringify(state.prediction,null,2)],{type:'application/json'}),'delivery_estimate.json');});
+$('#prediction-form').addEventListener('submit', event => {event.preventDefault();predict();});
+$('#sample-button').addEventListener('click', () => {
+  const info = sourceInfo();
+  if (!info) return;
+  configureForm(info);
+  if (state.dashboard?.performance) predict(true);
+});
+$$('[data-unit]').forEach(button=>button.addEventListener('click',()=>{
+  state.unit=button.dataset.unit;
+  $$('[data-unit]').forEach(option=>{
+    option.classList.toggle('selected',option===button);
+    option.setAttribute('aria-pressed',String(option===button));
+  });
+  renderDashboard();
+}));
 $$('.close-dialog').forEach(button=>button.addEventListener('click',()=>button.closest('dialog').close()));
 $$('dialog').forEach(dialog=>dialog.addEventListener('click',e=>{if(e.target===dialog){const box=dialog.getBoundingClientRect();if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)dialog.close();}}));
 $$('.nav-item[href]').forEach(link=>link.addEventListener('click',()=>{$$('.nav-item').forEach(a=>a.classList.toggle('active',a===link));}));

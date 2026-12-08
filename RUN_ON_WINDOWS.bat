@@ -24,27 +24,28 @@ if "%PY_CMD%"=="" (
   exit /b 1
 )
 
-if not exist .venv (
-  echo [1/3] Creating virtual environment (.venv)...
+if not exist .venv\Scripts\python.exe (
+  echo Creating the project environment...
   %PY_CMD% -m venv .venv
   if errorlevel 1 goto error
 )
 
-call .venv\Scripts\activate.bat
-if errorlevel 1 goto error
+set "PROJECT_PYTHON=.venv\Scripts\python.exe"
+"%PROJECT_PYTHON%" -c "import pandas, numpy, pyarrow, sklearn, joblib, threadpoolctl, fastapi, uvicorn, python_multipart, lightgbm, xgboost" >nul 2>nul
+if errorlevel 1 (
+  echo Installing project dependencies...
+  "%PROJECT_PYTHON%" -m pip install -r requirements.txt
+  if errorlevel 1 goto error
+)
 
-echo [2/3] Checking dependencies...
-python -m pip install -r requirements.txt --quiet
+"%PROJECT_PYTHON%" main.py demo --open %*
 if errorlevel 1 goto error
-
-echo [3/3] Starting server on http://127.0.0.1:8000 ...
-start "LOGIWISE Dashboard" cmd /c "timeout /t 2 /nobreak >nul & start http://127.0.0.1:8000/judge"
-python main.py --host 127.0.0.1 --port 8000
 goto end
 
 :error
 echo.
-echo [ERROR] Setup encountered an issue. Please verify your Python installation.
+echo Review the error above and the setup instructions in README.md.
 pause
+exit /b 1
 :end
 endlocal

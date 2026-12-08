@@ -4,14 +4,12 @@ __pycache__/
 .venv/
 venv/
 
-# Keep large datasets local, but version dataset mappings.
-/DATA/*
-!/DATA/RAW/
-/DATA/RAW/*
-!/DATA/RAW/dataset_config*.json
+# Keep the large source and generated datasets local.
+/DATA/
 
 # Generated model artifacts and reports
 /models/
+/release/
 
 # Local prediction exports
 /predictions.csv
