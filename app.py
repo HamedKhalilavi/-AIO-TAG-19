@@ -6,12 +6,13 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.data import OLIST
+from core.data import DEFAULT_RAW, OLIST
+from core.dispatch import DispatchPlanner, MAX_CSV_BYTES, ORDER_COLUMNS, read_orders, recommendations_csv
 from core.service import ShippingService
 
 ROOT = Path(__file__).resolve().parent
@@ -27,9 +28,28 @@ class ScenarioRequest(PredictionRequest):
     scenarios: list[dict] = Field(min_length=1, max_length=8)
 
 
-def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = ROOT / "models"):
-    api = FastAPI(title="Shipping Intelligence", version="1.0.0")
+class DispatchOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order_id: str = Field(max_length=100)
+    origin: str = Field(max_length=20)
+    destination: str = Field(max_length=20)
+    ready_at: str = Field(max_length=40)
+
+
+class DispatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: DispatchOrder
+    as_of: str = Field(max_length=40)
+    horizon_days: int = Field(default=7, ge=1, le=31)
+    min_samples: int = Field(default=3, ge=3)
+    language: str = Field(default="en", max_length=10)
+
+
+def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = ROOT / "models",
+               raw_dir: Path = DEFAULT_RAW):
+    api = FastAPI(title="Shipping Intelligence", version="1.1.0")
     service = ShippingService(data_dir, output_dir)
+    planner = DispatchPlanner(raw_dir)
     api.state.service = service
 
     @api.exception_handler(ValueError)
@@ -73,6 +93,40 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
     @api.post("/api/recommend")
     def recommend(payload: PredictionRequest):
         return service.recommend(payload.source)
+
+    @api.get("/api/dispatch")
+    def dispatch_catalog():
+        return {**planner.catalog, "example": planner.example()}
+
+    @api.post("/api/dispatch/recommend")
+    def dispatch_recommend(payload: DispatchRequest):
+        return planner.recommend([payload.order.model_dump()], **payload.model_dump(exclude={"order"}))
+
+    def dispatch_csv(content: str, filename: str, *, beyond_history: bool = False) -> Response:
+        return Response("\ufeff" + content, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                                 "X-Planning-After-History": str(beyond_history).lower()})
+
+    @api.get("/api/dispatch/template")
+    def dispatch_template():
+        return dispatch_csv(",".join(ORDER_COLUMNS) + "\r\n", "pending_orders_template.csv")
+
+    @api.get("/api/dispatch/example.csv")
+    def dispatch_example():
+        example = planner.example()
+        return csv_response(pd.DataFrame([example["order"]], columns=ORDER_COLUMNS), "olist_historical_order.csv")
+
+    @api.post("/api/dispatch/batch")
+    def dispatch_batch(file: UploadFile = File(...), as_of: str = Form(..., max_length=40),
+                       horizon_days: int = Form(7, ge=1, le=31), min_samples: int = Form(3, ge=3),
+                       language: str = Form("en", max_length=10)):
+        payload = file.file.read(MAX_CSV_BYTES + 1)
+        if len(payload) > MAX_CSV_BYTES:
+            raise HTTPException(413, "Pending orders CSV must be at most 5 MB.")
+        results = planner.recommend(read_orders(payload.decode("utf-8-sig")), as_of=as_of,
+                                    horizon_days=horizon_days, min_samples=min_samples, language=language)
+        return dispatch_csv(recommendations_csv(results["results"]), "dispatch_recommendations.csv",
+                            beyond_history=results["beyond_history"])
 
     @api.get("/api/training")
     def training_status():
@@ -146,5 +200,9 @@ def create_app(data_dir: Path = ROOT / "DATA" / "Cleaned", output_dir: Path = RO
     def judge_dashboard():
         """Competition-facing LOGIWISE presentation dashboard, backed by the live API."""
         return FileResponse(ROOT / "ui" / "judge.html")
+
+    @api.get("/dispatch")
+    def dispatch_dashboard():
+        return FileResponse(ROOT / "ui" / "dispatch.html")
 
     return api

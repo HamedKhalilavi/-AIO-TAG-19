@@ -137,6 +137,53 @@ class DemoChecks(unittest.TestCase):
         self.assertTrue(details["residuals"]["points"])
         self.assertIsNotNone(details["risk_metrics"]["roc_auc"])
 
+    def test_dispatch_uses_verified_olist_history(self):
+        catalog = self.api("/api/dispatch")
+        self.assertIn("Dispatch planner", self.request("/dispatch"))
+        self.assertEqual(catalog["dataset"]["id"], "olist")
+        self.assertEqual(catalog["history_rows"], 95_021)
+        self.assertEqual(len(catalog["languages"]), 15)
+        example = catalog["example"]
+        result = self.api("/api/dispatch/recommend", payload={
+            "order": example["order"], "as_of": example["as_of"], "language": "fa",
+        })["results"][0]
+        self.assertEqual(result["status"], "recommended")
+        self.assertEqual(result["message"], "زمان پیشنهادی ارسال")
+        self.assertGreaterEqual(result["recommended_dispatch_at"], example["as_of"])
+        self.assertLess(result["recommended_dispatch_at"], result["estimated_delivery_at"])
+        self.assertGreaterEqual(result["historical_samples"], 3)
+        self.assertGreater(example["recorded_receipt_at"], example["recorded_handoff_at"])
+
+    def test_dispatch_excludes_outcomes_after_planning_time(self):
+        catalog = self.api("/api/dispatch")
+        body = {"order": catalog["example"]["order"], "as_of": catalog["first_recorded_handoff"]}
+        result = self.api("/api/dispatch/recommend", payload=body)["results"][0]
+        self.assertEqual(result["status"], "insufficient_history")
+        self.assertNotIn("recommended_dispatch_at", result)
+        self.api("/api/dispatch/recommend", payload={**body, "min_samples": 1}, status=422)
+        self.api("/api/dispatch/recommend", payload={**body, "as_of": body["as_of"] + "Z"}, status=400)
+
+    def test_dispatch_batch_uses_real_pending_order_and_exports_csv(self):
+        template = self.request("/api/dispatch/template")
+        self.assertEqual(template.splitlines(), ["order_id,origin,destination,ready_at"])
+        order_csv = self.request("/api/dispatch/example.csv")
+        row, = list(csv.DictReader(io.StringIO(order_csv)))
+        example = self.api("/api/dispatch")["example"]
+        self.assertEqual(row, example["order"])
+
+        boundary = "dispatch-verification"
+        body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"as_of\"\r\n\r\n{example['as_of']}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"orders.csv\"\r\n"
+            f"Content-Type: text/csv\r\n\r\n{order_csv}\r\n--{boundary}--\r\n"
+        )
+        output = self.request("/api/dispatch/batch", data=body.encode("utf-8"),
+                              headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        recommendation, = list(csv.DictReader(io.StringIO(output)))
+        self.assertEqual(recommendation["order_id"], row["order_id"])
+        self.assertEqual(recommendation["status"], "recommended")
+        self.assertGreaterEqual(int(recommendation["historical_samples"]), 3)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

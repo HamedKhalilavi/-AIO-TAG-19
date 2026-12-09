@@ -15,6 +15,10 @@
   gap: 8px;
 }
 
+.hero-actions {
+  flex-wrap: wrap;
+}
+
 .method-list {
   padding-left: 18px;
 }

@@ -4,7 +4,7 @@
 
 LOGIWISE estimates the time from order placement to customer receipt. The project addresses iWISE Challenge 16, Shipping Intelligence, in the iTECH AI and Web Programming category.
 
-An e-commerce operations team can enter order details, request an ETA, and review an empirical error band. With a promised duration, the same interface estimates late-delivery risk. The operations dashboard shows observed delay patterns and can run predictions for a CSV of orders. The judging dashboard shows one recorded test order alongside its model estimate.
+An e-commerce operations team can enter order details, request an ETA, and review an empirical error band. With a promised duration, the same interface estimates late-delivery risk. The operations dashboard shows observed delay patterns and can run predictions for a CSV of orders. The judging dashboard shows one recorded test order alongside its model estimate. The dispatch planner compares carrier handoff times and supports single orders, batch exports, and 15 result languages.
 
 ## Data and evaluation
 
@@ -14,6 +14,8 @@ Temporal validation selected Hist Gradient Boosting from Ridge, Hist Gradient Bo
 
 The test period represents completed Olist orders in historical Brazilian e-commerce. Carrier identity, service tiers, traffic, and weather were unavailable. The what-if tool changes model inputs to show changes in the estimates. Historical coverage and error describe this evaluation and provide evidence for judging the model's limitations.
 
+The dispatch planner uses 95,021 verified single-seller orders with recorded carrier handoff and customer receipt. It estimates transit from handoff to receipt, grouped by seller state, customer state, weekday and handoff hour. Only shipments with receipt at or before the planning timestamp contribute to a slot. The displayed count is the number of prior shipments in the chosen slot. Historical replay uses payment approval to set the earliest planning time. The planner estimates an arrival for each candidate and has no observed outcome for a dispatch time that was never used.
+
 ## Implementation and verification
 
 Python prepares the data, trains the scikit-learn models, and serves the prediction and reporting API through FastAPI and Uvicorn. Pandas and PyArrow handle tabular data and Parquet files. HTML, CSS, and JavaScript render both dashboards. The project compares candidate regressors and keeps the selected regression model and the separate classifier in a versioned local run.
@@ -22,7 +24,7 @@ The archive includes the local demonstration and the source. When the server is 
 
 ## AI assistance and team declaration
 
-OpenAI Codex assisted with auditing the data, adapting the preparation and evaluation workflow to the verified Olist release, implementing dashboard and setup changes, writing and running verification checks, and drafting the technical submission and presentation. The project uses trained tabular models for predictions. During inference, the application calls these local models.
+OpenAI Codex assisted with auditing the data, adapting the preparation and evaluation workflow to the verified Olist release, implementing dashboard and setup changes, writing and running verification checks, and drafting the technical submission and presentation. A team-supplied update contributed the dispatch planning approach and localized status messages. Codex integrated them into the web dashboard and connected the planner to the verified Olist handoff records. The ETA and delay-risk tools call the local tabular models during inference.
 
 The verification checks compare prepared outcomes with the raw order records, evaluate chronological holdout performance, and exercise both dashboard workflows. Generalization beyond the historical test period remains unverified.
 

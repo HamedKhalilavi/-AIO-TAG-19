@@ -53,6 +53,27 @@ METADATA = [
 LOG = logging.getLogger("shipping.data")
 
 
+def find_olist_orders(raw_dir: Path) -> Path:
+    paths = sorted(path for path in raw_dir.rglob(ORDERS_FILE) if path.is_file())
+    if not paths:
+        raise FileNotFoundError(f"Extract the official Olist CSVs under {raw_dir}.")
+    if len(paths) > 1:
+        raise ValueError("Multiple Olist releases found. Use --raw-dir to select the official release folder.")
+    return paths[0]
+
+
+def verified_olist_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    checksum = digest.hexdigest()
+    if checksum != OLIST_FILE_HASHES.get(path.name):
+        raise ValueError(f"{path.name} differs from the verified Olist release. "
+                         f"Extract a fresh copy from {OLIST['url']}.")
+    return checksum
+
+
 def read_table(path: str | Path, **kwargs: Any) -> pd.DataFrame:
     """Read a table without silently replacing invalid characters or bad rows."""
     path = Path(path)
@@ -139,24 +160,13 @@ class DatasetBuilder:
                   invalid_orders=int(invalid.sum()), sha256=checksum)
         return frame.loc[~invalid].copy()
 
-    @staticmethod
-    def verified_hash(path: Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as file:
-            for block in iter(lambda: file.read(1024 * 1024), b""):
-                digest.update(block)
-        checksum = digest.hexdigest()
-        if checksum != OLIST_FILE_HASHES[path.name]:
-            raise ValueError(f"{path.name} differs from the verified Olist release. Extract a fresh copy from {OLIST['url']}.")
-        return checksum
-
     def reject_orders(self, frame: pd.DataFrame, path: Path, mask: pd.Series, reason: str) -> None:
         bad = frame.loc[mask, ["order_id"]].copy()
         bad["source_file"], bad["reason"] = self.relative(path), reason
         self.rejected.append(bad)
 
     def olist(self, path: Path) -> pd.DataFrame:
-        checksum = self.verified_hash(path)
+        checksum = verified_olist_hash(path)
         orders = read_table(path)
         base = orders[["order_id"]].copy()
         start = dates(orders["order_purchase_timestamp"])
@@ -173,7 +183,7 @@ class DatasetBuilder:
             sibling = path.parent / filename
             if not sibling.exists():
                 return None
-            self.note(sibling, "joined", "Aggregated or joined to Olist orders", sha256=self.verified_hash(sibling))
+            self.note(sibling, "joined", "Aggregated or joined to Olist orders", sha256=verified_olist_hash(sibling))
             return read_table(sibling)
 
         customers = related("olist_customers_dataset.csv")
@@ -241,14 +251,6 @@ class DatasetBuilder:
         base["coordinate_system"] = "wgs84"
         return self.finalize_orders(base, path, checksum)
 
-    def discover_orders(self) -> Path:
-        paths = sorted(path for path in self.raw_dir.rglob(ORDERS_FILE) if path.is_file())
-        if not paths:
-            raise FileNotFoundError(f"Extract the official Olist CSVs under {self.raw_dir}.")
-        if len(paths) > 1:
-            raise ValueError("Multiple Olist releases found. Use --raw-dir to select the official release folder.")
-        return paths[0]
-
     def split(self, frame: pd.DataFrame) -> pd.DataFrame:
         frame = frame.sort_values(["_start", "shipment_id"], kind="stable").copy()
         times = frame["_start"].drop_duplicates()
@@ -268,7 +270,7 @@ class DatasetBuilder:
         return frame
 
     def build(self) -> pd.DataFrame:
-        orders_path = self.discover_orders()
+        orders_path = find_olist_orders(self.raw_dir)
         LOG.info("Reading published Olist orders from %s", self.relative(orders_path))
         frame = self.olist(orders_path)
         if frame.empty:

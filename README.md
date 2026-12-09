@@ -64,6 +64,24 @@ Open the [competition dashboard](http://127.0.0.1:8000/judge) for the scorecard 
 
 If you already installed the dependencies in your own Python environment, use `python main.py demo --open`. If another service is using port 8000, add `--port 8001` and use the same port for the verification script.
 
+## Dispatch planner
+
+The [dispatch planner](http://127.0.0.1:8000/dispatch) compares carrier handoff times on a route between Brazilian states. On Windows, `Run Dashboard.cmd` opens the planner. When using an existing Python environment, run `python main.py gui`.
+
+The planner uses 95,021 completed, single-seller Olist orders with recorded carrier handoff and customer receipt timestamps. It reads the original orders, customers, items and sellers files and verifies each file's SHA-256. The seller and customer states define the route. The estimate measures transit from carrier handoff to customer receipt, separately from the main model's purchase-to-receipt estimate.
+
+For each candidate time, the planner estimates transit using the median from the same route, weekday and handoff hour. Only shipments already received by the planning time count. The search starts at the later of order readiness and the planning time, checks subsequent hourly boundaries, and returns the candidate with earliest estimated arrival. The initial settings are seven days and at least three prior shipments per slot. If no slot qualifies, the result is marked as insufficient history.
+
+**Load historical order** replays a real Olist order. The replay uses payment approval as its earliest planning time because warehouse readiness is unavailable. It displays actual handoff and receipt alongside the planning estimate. The date and time fields keep the source's recorded wall-clock values. Planning dates beyond the last recorded receipt are flagged.
+
+For batch planning, download the blank CSV template or the historical replay order. Supply `order_id,origin,destination,ready_at` with Brazilian state codes and times in ISO 8601 without a UTC offset. Upload only pending-order details. Result and export messages support the team's 15 languages.
+
+```powershell
+python main.py recommend --orders orders.csv --as-of 2018-01-02T16:30:27 --out recommendations.csv --lang fa
+```
+
+The CLI also supports `--horizon-days`, `--min-samples`, and `--translations`. Custom UTF-8 JSON catalogs map language codes to messages for `recommended`, `insufficient_history`, and `invalid_order`.
+
 ## Model and evaluation
 
 - The final historical period contains 19,288 test orders. A separate temporal validation period selects the lowest-MAE candidate against a median baseline. Orders completed after a split begins are excluded from the preceding training partition.

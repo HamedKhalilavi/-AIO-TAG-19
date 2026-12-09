@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#071b2a">
+  <title>Dispatch planner - LOGIWISE</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/dispatch.css">
+  <script src="/static/dispatch.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <nav aria-label="Dashboards">
+      <a class="brand" href="/judge">LOGIWISE</a>
+      <div><a href="/judge">Judge dashboard</a><a href="/">Operations</a></div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <p class="eyebrow">iWISE Challenge 16</p>
+        <h1 id="page-title">Dispatch planner</h1>
+        <p>Find a carrier handoff time with the earliest estimated arrival for a Brazilian state route. Estimates use real, completed Olist shipments.</p>
+      </div>
+      <dl class="coverage">
+        <dt>Verified shipments</dt><dd id="history-count">Loading</dd>
+        <dt>Last recorded delivery</dt><dd id="history-end">Loading</dd>
+      </dl>
+    </section>
+    <p id="setup-error" class="callout error" role="alert" hidden></p>
+
+    <div class="planner-grid">
+      <section class="panel">
+        <div class="panel-heading">
+          <h2>Plan one order</h2>
+          <button id="load-example" type="button" class="secondary" disabled>Load historical order</button>
+        </div>
+        <form id="dispatch-form">
+          <div class="field-grid">
+            <label>Planning time<input id="as-of" type="datetime-local" step="1" required></label>
+            <label>Order ready at<input id="ready-at" type="datetime-local" step="1" required></label>
+            <label>Seller state<select id="origin" required></select></label>
+            <label>Customer state<select id="destination" required></select></label>
+            <label class="wide">Order ID<input id="order-id" maxlength="100" required></label>
+          </div>
+          <details>
+            <summary>Planning settings for single and batch orders</summary>
+            <div class="field-grid">
+              <label>Search days<input id="horizon-days" type="number" value="7" min="1" max="31" required></label>
+              <label>Minimum shipments per slot<input id="min-samples" type="number" value="3" min="3" required></label>
+              <label class="wide">Result language<select id="language" required></select></label>
+            </div>
+          </details>
+          <button id="recommend" type="submit" class="primary" disabled>Recommend dispatch time</button>
+          <p class="hint">Use the local wall-clock timestamps shown in Olist. Results give a planning estimate based on the historical records.</p>
+        </form>
+      </section>
+
+      <section class="panel" id="dispatch-result" aria-live="polite">
+        <h2>Recommended handoff</h2>
+        <p id="result-status">Run the planner to see the proposed carrier handoff.</p>
+        <dl id="result-values" class="result-list" hidden>
+          <dt>Recommended handoff</dt><dd id="recommended-at"></dd>
+          <dt>Estimated customer receipt</dt><dd id="estimated-at"></dd>
+          <dt>Median transit</dt><dd id="transit-hours"></dd>
+          <dt>Prior shipments in that slot</dt><dd id="sample-count"></dd>
+        </dl>
+        <p id="coverage-warning" class="callout" hidden>The planning date is after the last delivery in Olist. Treat the result as a historical estimate.</p>
+        <div id="historical-record" class="historical-record" hidden>
+          <h3>Recorded events for the example</h3>
+          <p class="hint">The historical replay uses order approval as the earliest planning time. Olist does not record separate warehouse readiness.</p>
+          <dl class="result-list">
+            <dt>Actual carrier handoff</dt><dd id="actual-handoff"></dd>
+            <dt>Actual customer receipt</dt><dd id="actual-receipt"></dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="panel compact">
+        <h2>Batch planning</h2>
+        <p>Upload up to 5,000 pending orders. The export uses the planning time and settings above.</p>
+        <form id="dispatch-batch">
+          <label>Pending orders CSV<input id="orders-file" type="file" accept=".csv,text/csv" required></label>
+          <button id="export-results" class="primary" type="submit" disabled>Download recommendations</button>
+        </form>
+        <div class="file-links">
+          <a href="/api/dispatch/template" download>Blank CSV template</a>
+          <a href="/api/dispatch/example.csv" download>Real Olist order CSV</a>
+        </div>
+        <p id="batch-status" role="status"></p>
+      </section>
+
+      <section class="panel compact">
+        <h2>How slots are compared</h2>
+        <p>The planner groups shipments by seller state, customer state, weekday and handoff hour. Each slot uses the median time from recorded handoff to customer receipt.</p>
+        <p>Only shipments received by the selected planning time count. The planner skips slots with fewer than the required number of shipments and reports when no slot qualifies.</p>
+        <a href="https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce" rel="noopener noreferrer" target="_blank">Olist source and license</a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

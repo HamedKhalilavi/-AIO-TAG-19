@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "6")
@@ -11,7 +12,8 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "6")
 ROOT = Path(__file__).resolve().parent
 
 
-def serve_dashboard(data_dir: Path, output_dir: Path, host: str, port: int, open_browser: bool) -> None:
+def serve_dashboard(data_dir: Path, output_dir: Path, raw_dir: Path, host: str, port: int,
+                    view: str | None) -> None:
     import threading
     import webbrowser
 
@@ -19,17 +21,17 @@ def serve_dashboard(data_dir: Path, output_dir: Path, host: str, port: int, open
 
     from app import create_app
 
-    server = uvicorn.Server(uvicorn.Config(create_app(data_dir, output_dir), host=host, port=port))
+    server = uvicorn.Server(uvicorn.Config(create_app(data_dir, output_dir, raw_dir), host=host, port=port))
     finished = threading.Event()
 
     def open_dashboard() -> None:
         while not finished.wait(0.15):
             if server.started:
                 address = "127.0.0.1" if host == "0.0.0.0" else host
-                webbrowser.open(f"http://{address}:{port}/judge")
+                webbrowser.open(f"http://{address}:{port}/{view}")
                 return
 
-    if open_browser:
+    if view:
         threading.Thread(target=open_dashboard, daemon=True).start()
     try:
         server.run()
@@ -66,9 +68,16 @@ def prepare_demo(raw_dir: Path, data_dir: Path, output_dir: Path, max_rows: int,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Shipping Intelligence: delivery-time prediction and analytics")
+    if sys.argv[1:2] == ["recommend"]:
+        from core.dispatch import main as dispatch
+
+        dispatch(sys.argv[2:])
+        return
+
+    parser = argparse.ArgumentParser(description="Shipping Intelligence: delivery-time prediction and analytics",
+                                     epilog="For dispatch CSV recommendations, run python main.py recommend --help.")
     parser.add_argument("command", nargs="?", default="serve",
-                        choices=["serve", "demo", "prepare", "train", "evaluate", "predict"])
+                        choices=["serve", "demo", "gui", "prepare", "train", "evaluate", "predict"])
     parser.add_argument("--data", type=Path, default=ROOT / "DATA" / "Cleaned")
     parser.add_argument("--output", type=Path, default=ROOT / "models")
     parser.add_argument("--raw-dir", type=Path, default=ROOT / "DATA" / "RAW")
@@ -78,6 +87,7 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--open", action="store_true", help="Open the judging dashboard after startup")
+    parser.add_argument("--view", choices=["judge", "dispatch"], default="judge", help="Dashboard to open")
     parser.add_argument("--input", type=Path, help="CSV of unseen orders for the predict command")
     parser.add_argument("--source", default="olist", choices=["olist"])
     parser.add_argument("--predictions", type=Path, default=ROOT / "predictions.csv")
@@ -86,13 +96,14 @@ def main():
     if args.max_rows < 0:
         parser.error("--max-rows must be zero or positive")
     models = tuple(name.strip() for name in args.models.split(",") if name.strip())
-    if args.command in {"serve", "demo"}:
+    if args.command in {"serve", "demo", "gui"}:
         if args.command == "demo":
             try:
                 prepare_demo(args.raw_dir, args.data, args.output, args.max_rows, models)
             except (FileNotFoundError, ValueError) as error:
                 parser.error(str(error))
-        serve_dashboard(args.data, args.output, args.host, args.port, args.open)
+        view = "dispatch" if args.command == "gui" else args.view if args.open else None
+        serve_dashboard(args.data, args.output, args.raw_dir, args.host, args.port, view)
     elif args.command == "prepare":
         from core.data import build_dataset
         build_dataset(args.raw_dir, args.data)
